@@ -85,7 +85,8 @@ powershell -ExecutionPolicy Bypass -File .\register_open_with.ps1 -Unregister
 | `Ctrl + Z` / `Ctrl + Y` | 실행 취소 / 다시 실행 |
 | `Ctrl + X` / `C` / `V` | 잘라내기 / 복사 / 붙여넣기 |
 | `Delete` / `Backspace` | 선택 영역 삭제 |
-| `Ctrl + O` / `Ctrl + S` | 열기 / WAV 저장 |
+| `Ctrl + O` / `Ctrl + S` | 열기 / WAV 저장 (MP3·OGG 등 원본은 덮어쓰지 않고 다른 이름으로 저장) |
+| `Ctrl + Shift + S` | 다른 이름으로 저장 |
 | 마우스 휠 | 커서 중심 줌 |
 | `Shift + 휠` | 수평 스크롤 |
 | `Alt + 휠` | 진폭 확대/축소 |

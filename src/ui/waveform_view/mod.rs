@@ -19,8 +19,6 @@ mod timecode;
 mod toolbar;
 mod waveform;
 
-use std::sync::atomic::Ordering;
-
 use egui::{pos2, vec2, Rect, Sense, Ui};
 
 use crate::audio::buffer::AudioBuffer;
@@ -134,7 +132,7 @@ impl<'a> WaveformView<'a> {
 
     /// Current playhead time in seconds.
     fn current_time(&self) -> f32 {
-        let cur_sample = self.playback.current_sample.load(Ordering::Relaxed);
+        let cur_sample = self.playback.playhead_sample();
         self.buffer.sample_to_time(cur_sample)
     }
 

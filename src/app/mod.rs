@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use crate::audio::buffer::AudioBuffer;
+use crate::audio::io::WavFormat;
 use crate::audio::marker::Marker;
 use crate::audio::playback::{AudioPlaybackEngine, PlaybackController};
 use crate::ui::theme::AuditionTheme;
@@ -37,6 +38,8 @@ pub struct AuditionApp {
     redo_stack: Vec<(AudioBuffer, Vec<Marker>)>,
     clipboard: Option<AudioBuffer>,
     current_filepath: Option<PathBuf>,
+    /// Format of `current_filepath` when it is a WAV (None = not a WAV / unsaved), see `file_ops`.
+    current_wav_format: Option<WavFormat>,
     status_message: String,
 }
 
@@ -78,6 +81,7 @@ impl AuditionApp {
             redo_stack: Vec::new(),
             clipboard: None,
             current_filepath: None,
+            current_wav_format: None,
             status_message: "준비 완료. 전자 신스 데모 트랙이 로드되었습니다.".to_string(),
         };
 

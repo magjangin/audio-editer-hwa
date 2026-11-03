@@ -6,6 +6,23 @@ impl AuditionApp {
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let pressed = |mods: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(mods, key));
 
+        // Ctrl+Shift+S: Save As (checked before Ctrl+S, which would also match it)
+        if pressed(Modifiers::CTRL | Modifiers::SHIFT, Key::S) {
+            self.save_as_dialog();
+        }
+
+        // Ctrl+S / Ctrl+O work even while typing; everything below would steal keys
+        // from a focused text field (marker name, BPM / offset value input).
+        if pressed(Modifiers::CTRL, Key::S) {
+            self.save_file_dialog();
+        }
+        if pressed(Modifiers::CTRL, Key::O) {
+            self.open_file_dialog();
+        }
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+
         // Space: Toggle Play / Pause
         if pressed(Modifiers::NONE, Key::Space) {
             self.controller.toggle_play();
@@ -54,16 +71,6 @@ impl AuditionApp {
         // Ctrl+V: Paste
         if pressed(Modifiers::CTRL, Key::V) {
             self.apply_paste();
-        }
-
-        // Ctrl+O: Open
-        if pressed(Modifiers::CTRL, Key::O) {
-            self.open_file_dialog();
-        }
-
-        // Ctrl+S: Save
-        if pressed(Modifiers::CTRL, Key::S) {
-            self.save_file_dialog();
         }
 
         // Arrow Left / Right: Pan Viewport Left / Right

@@ -1,5 +1,5 @@
 use super::AuditionApp;
-use crate::audio::io::{load_audio_file, save_wav};
+use crate::audio::io::{load_audio_file, save_wav, WavFormat};
 use std::path::PathBuf;
 
 impl AuditionApp {
@@ -22,7 +22,7 @@ impl AuditionApp {
     /// arguments from Windows "Open with" / file association, and drag & drop).
     pub(super) fn open_path(&mut self, path: PathBuf) {
         match load_audio_file(&path) {
-            Ok(buf) => {
+            Ok((buf, wav_format)) => {
                 let duration = buf.duration_seconds();
                 let num_ch = buf.num_channels();
                 let rate = buf.sample_rate;
@@ -42,6 +42,7 @@ impl AuditionApp {
                     duration
                 );
                 self.current_filepath = Some(path);
+                self.current_wav_format = wav_format;
             }
             Err(e) => {
                 self.status_message = format!("파일 열기 실패: {}", e);
@@ -49,26 +50,63 @@ impl AuditionApp {
         }
     }
 
+    /// Ctrl+S: overwrites the current file only when it is a WAV we know the format of.
+    /// Anything else (MP3/OGG/FLAC source, demo track) goes through "Save As" so the
+    /// original file is never overwritten with WAV bytes.
     pub(super) fn save_file_dialog(&mut self) {
-        let dest = self.current_filepath.clone().or_else(|| {
-            rfd::FileDialog::new()
-                .add_filter("WAV 오디오 (*.wav)", &["wav"])
-                .set_file_name("내보내기.wav")
-                .save_file()
-        });
+        match (self.current_filepath.clone(), self.current_wav_format) {
+            (Some(path), Some(format)) => self.save_to(path, format),
+            _ => self.save_as_dialog(),
+        }
+    }
 
-        let Some(path) = dest else {
+    /// Ctrl+Shift+S: always asks for a destination. Keeps the source WAV bit depth
+    /// (16-bit for non-WAV sources).
+    pub(super) fn save_as_dialog(&mut self) {
+        let mut dialog = rfd::FileDialog::new().add_filter("WAV 오디오 (*.wav)", &["wav"]);
+        match &self.current_filepath {
+            Some(cur) => {
+                if let Some(dir) = cur.parent() {
+                    dialog = dialog.set_directory(dir);
+                }
+                let stem = cur.file_stem().and_then(|s| s.to_str()).unwrap_or("내보내기");
+                dialog = dialog.set_file_name(format!("{}.wav", stem));
+            }
+            None => dialog = dialog.set_file_name("내보내기.wav"),
+        }
+
+        let Some(mut path) = dialog.save_file() else {
             return;
         };
-        if let Ok(guard) = self.controller.buffer.read() {
-            match save_wav(&path, &guard) {
-                Ok(_) => {
-                    self.status_message = format!("WAV 파일 저장 완료: {:?}", path.file_name().unwrap());
-                    self.current_filepath = Some(path);
-                }
-                Err(e) => {
-                    self.status_message = format!("저장 실패: {}", e);
-                }
+        let is_wav = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        if !is_wav {
+            path.set_extension("wav");
+        }
+
+        let format = self.current_wav_format.unwrap_or(WavFormat::Int16);
+        self.save_to(path, format);
+    }
+
+    fn save_to(&mut self, path: PathBuf, format: WavFormat) {
+        let Ok(guard) = self.controller.buffer.read() else {
+            return;
+        };
+        match save_wav(&path, &guard, format) {
+            Ok(_) => {
+                drop(guard);
+                self.status_message = format!(
+                    "WAV 파일 저장 완료 ({}): {:?}",
+                    format.label(),
+                    path.file_name().unwrap_or_default()
+                );
+                self.current_filepath = Some(path);
+                self.current_wav_format = Some(format);
+            }
+            Err(e) => {
+                self.status_message = format!("저장 실패: {}", e);
             }
         }
     }

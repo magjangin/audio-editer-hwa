@@ -12,7 +12,29 @@ use symphonia::core::probe::Hint;
 
 use super::buffer::AudioBuffer;
 
-pub fn load_audio_file<P: AsRef<Path>>(path: P) -> Result<AudioBuffer> {
+/// WAV 샘플 포맷. 열었던 WAV를 같은 비트심도로 다시 저장하는 데 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WavFormat {
+    Int16,
+    Int24,
+    Int32,
+    Float32,
+}
+
+impl WavFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            WavFormat::Int16 => "16-bit",
+            WavFormat::Int24 => "24-bit",
+            WavFormat::Int32 => "32-bit",
+            WavFormat::Float32 => "32-bit float",
+        }
+    }
+}
+
+/// Loads an audio file. The second value is the source WAV format when the file
+/// was read as a WAV by Hound (`None` for MP3/OGG/FLAC etc.).
+pub fn load_audio_file<P: AsRef<Path>>(path: P) -> Result<(AudioBuffer, Option<WavFormat>)> {
     let path_ref = path.as_ref();
     let ext = path_ref
         .extension()
@@ -22,16 +44,16 @@ pub fn load_audio_file<P: AsRef<Path>>(path: P) -> Result<AudioBuffer> {
 
     // Fast-path: Hound WAV reader
     if ext == "wav" {
-        if let Ok(buf) = load_wav_hound(path_ref) {
-            return Ok(buf);
+        if let Ok(loaded) = load_wav_hound(path_ref) {
+            return Ok(loaded);
         }
     }
 
     // Universal Symphonia loader (MP3, FLAC, OGG, WAV, etc.)
-    load_audio_symphonia(path_ref)
+    Ok((load_audio_symphonia(path_ref)?, None))
 }
 
-fn load_wav_hound(path: &Path) -> Result<AudioBuffer> {
+fn load_wav_hound(path: &Path) -> Result<(AudioBuffer, Option<WavFormat>)> {
     let mut reader = WavReader::open(path)?;
     let spec = reader.spec();
     let num_channels = spec.channels as usize;
@@ -39,13 +61,14 @@ fn load_wav_hound(path: &Path) -> Result<AudioBuffer> {
 
     let mut channels: Vec<Vec<f32>> = (0..num_channels).map(|_| Vec::new()).collect();
 
-    match (spec.sample_format, spec.bits_per_sample) {
+    let format = match (spec.sample_format, spec.bits_per_sample) {
         (hound::SampleFormat::Float, 32) => {
             let mut ch = 0;
             for sample in reader.samples::<f32>() {
                 channels[ch].push(sample?);
                 ch = (ch + 1) % num_channels;
             }
+            WavFormat::Float32
         }
         (hound::SampleFormat::Int, 16) => {
             let mut ch = 0;
@@ -53,6 +76,7 @@ fn load_wav_hound(path: &Path) -> Result<AudioBuffer> {
                 channels[ch].push(sample? as f32 / 32768.0);
                 ch = (ch + 1) % num_channels;
             }
+            WavFormat::Int16
         }
         (hound::SampleFormat::Int, 24) => {
             let mut ch = 0;
@@ -60,6 +84,7 @@ fn load_wav_hound(path: &Path) -> Result<AudioBuffer> {
                 channels[ch].push(sample? as f32 / 8388608.0);
                 ch = (ch + 1) % num_channels;
             }
+            WavFormat::Int24
         }
         (hound::SampleFormat::Int, 32) => {
             let mut ch = 0;
@@ -67,11 +92,12 @@ fn load_wav_hound(path: &Path) -> Result<AudioBuffer> {
                 channels[ch].push(sample? as f32 / 2147483648.0);
                 ch = (ch + 1) % num_channels;
             }
+            WavFormat::Int32
         }
         _ => return Err(anyhow!("Unsupported WAV sample format")),
-    }
+    };
 
-    Ok(AudioBuffer::new(sample_rate, channels))
+    Ok((AudioBuffer::new(sample_rate, channels), Some(format)))
 }
 
 fn load_audio_symphonia(path: &Path) -> Result<AudioBuffer> {
@@ -84,7 +110,11 @@ fn load_audio_symphonia(path: &Path) -> Result<AudioBuffer> {
     }
 
     let meta_opts: MetadataOptions = Default::default();
-    let fmt_opts: FormatOptions = Default::default();
+    // Gapless: MP3(LAME/Xing 헤더)·OGG 등의 인코더 딜레이/패딩을 잘라내 원곡과 같은 0초 기준을 맞춘다.
+    let fmt_opts = FormatOptions {
+        enable_gapless: true,
+        ..Default::default()
+    };
 
     let probed = symphonia::default::get_probe()
         .format(&hint, mss, &fmt_opts, &meta_opts)
@@ -162,17 +192,23 @@ fn load_audio_symphonia(path: &Path) -> Result<AudioBuffer> {
     Ok(AudioBuffer::new(sample_rate, channel_data))
 }
 
-pub fn save_wav<P: AsRef<Path>>(path: P, buffer: &AudioBuffer) -> Result<()> {
+pub fn save_wav<P: AsRef<Path>>(path: P, buffer: &AudioBuffer, format: WavFormat) -> Result<()> {
     let num_channels = buffer.num_channels();
     if num_channels == 0 || buffer.num_samples() == 0 {
         return Err(anyhow!("Cannot save empty audio buffer"));
     }
 
+    let (bits_per_sample, sample_format) = match format {
+        WavFormat::Int16 => (16, hound::SampleFormat::Int),
+        WavFormat::Int24 => (24, hound::SampleFormat::Int),
+        WavFormat::Int32 => (32, hound::SampleFormat::Int),
+        WavFormat::Float32 => (32, hound::SampleFormat::Float),
+    };
     let spec = WavSpec {
         channels: num_channels as u16,
         sample_rate: buffer.sample_rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
+        bits_per_sample,
+        sample_format,
     };
 
     let mut writer = WavWriter::create(path, spec)?;
@@ -180,12 +216,49 @@ pub fn save_wav<P: AsRef<Path>>(path: P, buffer: &AudioBuffer) -> Result<()> {
 
     for i in 0..total_samples {
         for ch in 0..num_channels {
-            let s = buffer.channels[ch][i].clamp(-1.0, 1.0);
-            let sample_i16 = (s * 32767.0) as i16;
-            writer.write_sample(sample_i16)?;
+            let s = buffer.channels[ch][i];
+            match format {
+                WavFormat::Int16 => writer.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16)?,
+                WavFormat::Int24 => writer.write_sample((s.clamp(-1.0, 1.0) * 8388607.0) as i32)?,
+                WavFormat::Int32 => writer.write_sample((s.clamp(-1.0, 1.0) as f64 * 2147483647.0) as i32)?,
+                WavFormat::Float32 => writer.write_sample(s)?,
+            }
         }
     }
 
     writer.finalize()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_round_trip_keeps_format() {
+        let dir = std::env::temp_dir();
+        let samples: Vec<f32> = (0..1000).map(|i| ((i as f32) * 0.01).sin() * 0.9).collect();
+        let buf = AudioBuffer::new(44100, vec![samples.clone(), samples]);
+
+        for (format, tol) in [
+            (WavFormat::Int16, 1.0 / 16384.0),
+            (WavFormat::Int24, 1.0 / 4_000_000.0),
+            (WavFormat::Int32, 1e-6),
+            (WavFormat::Float32, 0.0),
+        ] {
+            let path = dir.join(format!("audition_rs_test_{:?}.wav", format));
+            save_wav(&path, &buf, format).unwrap();
+            let (loaded, loaded_format) = load_audio_file(&path).unwrap();
+            std::fs::remove_file(&path).ok();
+
+            assert_eq!(loaded_format, Some(format));
+            assert_eq!(loaded.num_samples(), buf.num_samples());
+            let max_err = loaded.channels[0]
+                .iter()
+                .zip(&buf.channels[0])
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(max_err <= tol, "{:?}: max error {}", format, max_err);
+        }
+    }
 }
