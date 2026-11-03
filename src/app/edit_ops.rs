@@ -1,5 +1,4 @@
 use std::ops::Range;
-use std::sync::atomic::Ordering;
 
 use super::AuditionApp;
 use crate::audio::buffer::AudioBuffer;
@@ -30,7 +29,7 @@ impl AuditionApp {
     // ---- Selection helpers ----
 
     fn current_sample(&self) -> usize {
-        self.controller.current_sample.load(Ordering::Relaxed)
+        self.controller.playhead_sample()
     }
 
     /// Returns the current selection only if it is a non-empty range.

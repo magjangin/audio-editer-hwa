@@ -31,6 +31,10 @@ impl AuditionApp {
             self.save_file_dialog();
             ui.close_menu();
         }
+        if ui.button("💾 다른 이름으로 저장... (Ctrl+Shift+S)").clicked() {
+            self.save_as_dialog();
+            ui.close_menu();
+        }
         ui.separator();
         if ui.button("🎵 신스 데모 트랙 생성").clicked() {
             self.push_undo();
@@ -38,6 +42,9 @@ impl AuditionApp {
             let duration = demo.duration_seconds();
             self.controller.replace_buffer(demo);
             self.markers.clear();
+            // 데모는 디스크 파일이 아니므로, 이후 Ctrl+S가 직전에 연 파일을 덮어쓰지 않게 한다.
+            self.current_filepath = None;
+            self.current_wav_format = None;
             self.waveform_state.reset_view_to_fit(duration);
             self.status_message = "새로운 신스 데모 트랙이 생성되었습니다.".to_string();
             ui.close_menu();

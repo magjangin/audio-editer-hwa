@@ -42,7 +42,7 @@ pub fn show_transport_bar(
         ui.separator();
 
         // Time Counter
-        let cur_sample = playback.current_sample.load(Ordering::Relaxed);
+        let cur_sample = playback.playhead_sample();
         let cur_time = if let Ok(buf) = playback.buffer.read() {
             buf.sample_to_time(cur_sample)
         } else {

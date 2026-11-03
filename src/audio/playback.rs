@@ -1,10 +1,29 @@
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 
 use super::buffer::AudioBuffer;
+
+/// Written by the audio callback: when the first frame of its latest buffer reaches
+/// the speakers. `current_sample` is where the *next* buffer starts (ahead of what
+/// is heard by one buffer + output latency); this lets the UI show the heard position.
+#[derive(Clone, Copy, Debug)]
+struct PlayClock {
+    /// Source position (fractional samples) of the first frame of the latest buffer.
+    start_sample: f64,
+    /// Estimated wall-clock time that frame is heard.
+    plays_at: Instant,
+    /// Value stored into `current_sample` at the end of that callback.
+    end_sample: usize,
+    src_rate: u32,
+    /// Loop wrap inside that buffer: (loop_end, loop_start).
+    wrap: Option<(usize, usize)>,
+    /// First buffer after a seek / resume: nothing before it was audible.
+    fresh: bool,
+}
 
 #[derive(Clone)]
 pub struct PlaybackController {
@@ -16,6 +35,7 @@ pub struct PlaybackController {
     pub meter_r: Arc<AtomicU32>,
     pub master_volume: Arc<AtomicU32>,
     pub buffer: Arc<RwLock<AudioBuffer>>,
+    clock: Arc<Mutex<Option<PlayClock>>>,
 }
 
 impl PlaybackController {
@@ -29,6 +49,7 @@ impl PlaybackController {
             meter_r: Arc::new(AtomicU32::new(0)),
             master_volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             buffer: Arc::new(RwLock::new(initial_buffer)),
+            clock: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -36,8 +57,11 @@ impl PlaybackController {
         self.is_playing.store(true, Ordering::SeqCst);
     }
 
+    /// Pauses and parks the playhead where playback was actually heard.
     pub fn pause(&self) {
+        let heard = self.playhead_sample();
         self.is_playing.store(false, Ordering::SeqCst);
+        self.current_sample.store(heard, Ordering::SeqCst);
     }
 
     pub fn stop(&self) {
@@ -47,8 +71,44 @@ impl PlaybackController {
     }
 
     pub fn toggle_play(&self) {
-        let currently = self.is_playing.load(Ordering::SeqCst);
-        self.is_playing.store(!currently, Ordering::SeqCst);
+        if self.is_playing.load(Ordering::SeqCst) {
+            self.pause();
+        } else {
+            self.play();
+        }
+    }
+
+    /// Playhead position the user is hearing right now (output latency compensated).
+    /// Equals `current_sample` while paused. Use this for display, markers and offsets.
+    pub fn playhead_sample(&self) -> usize {
+        let cur = self.current_sample.load(Ordering::SeqCst);
+        if !self.is_playing.load(Ordering::SeqCst) {
+            return cur;
+        }
+        let Some(clock) = self.clock.lock().ok().and_then(|c| *c) else {
+            return cur;
+        };
+        // Seeked since the last callback: the clock describes old audio.
+        if clock.end_sample != cur || clock.src_rate == 0 {
+            return cur;
+        }
+
+        let now = Instant::now();
+        let elapsed = match now.checked_duration_since(clock.plays_at) {
+            Some(d) => d.as_secs_f64(),
+            None => -clock.plays_at.duration_since(now).as_secs_f64(),
+        };
+        let mut heard = clock.start_sample + elapsed * clock.src_rate as f64;
+        if clock.fresh {
+            heard = heard.max(clock.start_sample);
+        }
+        let heard = heard.max(0.0) as usize;
+
+        match clock.wrap {
+            Some((loop_end, loop_start)) if heard >= loop_end => (heard - loop_end + loop_start).min(cur),
+            Some(_) => heard,
+            None => heard.min(cur),
+        }
     }
 
     pub fn seek(&self, sample: usize) {
@@ -106,23 +166,26 @@ impl AudioPlaybackEngine {
         let channels = supported_config.channels();
 
         let ctrl_clone = controller.clone();
+        let mut state = StreamState::default();
 
         let err_fn = |err| eprintln!("Audio stream error: {}", err);
 
         let stream = match supported_config.sample_format() {
             SampleFormat::F32 => device.build_output_stream(
                 &supported_config.config(),
-                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    write_audio_data(data, channels as usize, sample_rate, &ctrl_clone);
+                move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    let latency = output_latency(info);
+                    write_audio_data(data, channels as usize, sample_rate, latency, &ctrl_clone, &mut state);
                 },
                 err_fn,
                 None,
             )?,
             SampleFormat::I16 => device.build_output_stream(
                 &supported_config.config(),
-                move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                move |data: &mut [i16], info: &cpal::OutputCallbackInfo| {
+                    let latency = output_latency(info);
                     let mut temp = vec![0.0f32; data.len()];
-                    write_audio_data(&mut temp, channels as usize, sample_rate, &ctrl_clone);
+                    write_audio_data(&mut temp, channels as usize, sample_rate, latency, &ctrl_clone, &mut state);
                     for (out, &sample) in data.iter_mut().zip(temp.iter()) {
                         *out = (sample * 32767.0) as i16;
                     }
@@ -132,9 +195,10 @@ impl AudioPlaybackEngine {
             )?,
             SampleFormat::U16 => device.build_output_stream(
                 &supported_config.config(),
-                move |data: &mut [u16], _: &cpal::OutputCallbackInfo| {
+                move |data: &mut [u16], info: &cpal::OutputCallbackInfo| {
+                    let latency = output_latency(info);
                     let mut temp = vec![0.0f32; data.len()];
-                    write_audio_data(&mut temp, channels as usize, sample_rate, &ctrl_clone);
+                    write_audio_data(&mut temp, channels as usize, sample_rate, latency, &ctrl_clone, &mut state);
                     for (out, &sample) in data.iter_mut().zip(temp.iter()) {
                         *out = ((sample * 0.5 + 0.5) * 65535.0) as u16;
                     }
@@ -154,16 +218,42 @@ impl AudioPlaybackEngine {
     }
 }
 
+/// Per-stream state owned by the audio callback.
+#[derive(Default)]
+struct StreamState {
+    /// Fractional part of the source read position (resampling phase).
+    frac: f64,
+    /// `current_sample` this callback stored last time; a mismatch means the UI seeked.
+    last_pos: usize,
+    was_playing: bool,
+}
+
+/// Time from this callback until its first frame is played (cpal estimate: queued device buffer).
+fn output_latency(info: &cpal::OutputCallbackInfo) -> Duration {
+    let ts = info.timestamp();
+    ts.playback.duration_since(&ts.callback).unwrap_or_default()
+}
+
+/// Linear interpolation between `ch[pos]` and `ch[pos + 1]`.
+fn lerp_sample(ch: &[f32], pos: usize, frac: f64) -> f32 {
+    let a = ch.get(pos).copied().unwrap_or(0.0);
+    let b = ch.get(pos + 1).copied().unwrap_or(a);
+    a + (b - a) * frac as f32
+}
+
 fn write_audio_data(
     output: &mut [f32],
     device_channels: usize,
     device_sample_rate: u32,
+    latency: Duration,
     ctrl: &PlaybackController,
+    state: &mut StreamState,
 ) {
     if !ctrl.is_playing.load(Ordering::Relaxed) {
         output.fill(0.0);
         ctrl.meter_l.store(0.0f32.to_bits(), Ordering::Relaxed);
         ctrl.meter_r.store(0.0f32.to_bits(), Ordering::Relaxed);
+        state.was_playing = false;
         return;
     }
 
@@ -182,8 +272,18 @@ fn write_audio_data(
         return;
     }
 
-    let rate_ratio = src_rate as f64 / device_sample_rate as f64;
-    let mut pos = ctrl.current_sample.load(Ordering::Relaxed);
+    // Source samples to advance per device frame (e.g. 44100 / 48000 = 0.91875).
+    let step = src_rate as f64 / device_sample_rate as f64;
+    let start_pos = ctrl.current_sample.load(Ordering::Relaxed);
+    let fresh = start_pos != state.last_pos || !state.was_playing;
+    if fresh {
+        state.frac = 0.0;
+    }
+    let mut pos = start_pos;
+    let mut frac = state.frac;
+    let start_sample = pos as f64 + frac;
+    let mut wrap = None;
+
     let looping = ctrl.is_looping.load(Ordering::Relaxed);
     let loop_range = ctrl.loop_range.read().ok().and_then(|r| r.clone());
 
@@ -207,10 +307,13 @@ fn write_audio_data(
     for frame in 0..frames {
         if pos >= total_samples || (looping && pos >= loop_end) {
             if looping {
+                wrap.get_or_insert((loop_end, loop_start));
                 pos = loop_start;
+                frac = 0.0;
             } else {
                 ctrl.is_playing.store(false, Ordering::Relaxed);
                 pos = 0;
+                frac = 0.0;
                 // Zero remaining frames
                 let rem_idx = frame * device_channels;
                 output[rem_idx..].fill(0.0);
@@ -218,8 +321,8 @@ fn write_audio_data(
             }
         }
 
-        let l_sample = ch0.get(pos).copied().unwrap_or(0.0) * volume;
-        let r_sample = ch1.get(pos).copied().unwrap_or(0.0) * volume;
+        let l_sample = lerp_sample(ch0, pos, frac) * volume;
+        let r_sample = lerp_sample(ch1, pos, frac) * volume;
 
         if l_sample.abs() > max_l { max_l = l_sample.abs(); }
         if r_sample.abs() > max_r { max_r = r_sample.abs(); }
@@ -235,12 +338,86 @@ fn write_audio_data(
             output[out_idx] = (l_sample + r_sample) * 0.5;
         }
 
-        // Advance sample position with resampling ratio
-        let next_pos = pos + rate_ratio.round() as usize;
-        pos = if next_pos == pos { pos + 1 } else { next_pos };
+        // Advance the fractional read position (resampling)
+        frac += step;
+        let whole = frac.floor();
+        pos += whole as usize;
+        frac -= whole;
     }
 
-    ctrl.current_sample.store(pos, Ordering::Relaxed);
+    // Keep a seek the UI made while this callback was running.
+    let stored = ctrl
+        .current_sample
+        .compare_exchange(start_pos, pos, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok();
+    state.frac = frac;
+    state.last_pos = pos;
+    state.was_playing = true;
+
+    if stored {
+        if let Ok(mut clock) = ctrl.clock.try_lock() {
+            *clock = Some(PlayClock {
+                start_sample,
+                plays_at: Instant::now() + latency,
+                end_sample: pos,
+                src_rate,
+                wrap,
+                fresh,
+            });
+        }
+    }
+
     ctrl.meter_l.store(max_l.to_bits(), Ordering::Relaxed);
     ctrl.meter_r.store(max_r.to_bits(), Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the callback over `frames` device frames in 512-frame buffers.
+    fn render(ctrl: &PlaybackController, device_rate: u32, frames: usize) -> Vec<f32> {
+        let mut state = StreamState::default();
+        let mut out = Vec::new();
+        for _ in 0..frames / 512 {
+            let mut buf = vec![0.0f32; 512 * 2];
+            write_audio_data(&mut buf, 2, device_rate, Duration::ZERO, ctrl, &mut state);
+            out.extend(buf.chunks(2).map(|f| f[0]));
+        }
+        out
+    }
+
+    #[test]
+    fn plays_44k1_source_at_real_speed_on_48k_device() {
+        let src = AudioBuffer::new(44100, vec![vec![0.0; 44100 * 3]; 2]);
+        let ctrl = PlaybackController::new(src);
+        ctrl.play();
+        render(&ctrl, 48000, 48000 / 512 * 512);
+        let advanced = ctrl.current_sample.load(Ordering::SeqCst) as f64;
+        let expected = (48000 / 512 * 512) as f64 * 44100.0 / 48000.0;
+        assert!((advanced - expected).abs() <= 1.0, "advanced {advanced}, expected {expected}");
+    }
+
+    #[test]
+    fn interpolates_between_samples() {
+        // Ramp 0,1,2,... -> half-rate playback must produce the in-between values.
+        let ramp: Vec<f32> = (0..4096).map(|i| i as f32 / 4096.0).collect();
+        let ctrl = PlaybackController::new(AudioBuffer::new(24000, vec![ramp.clone(), ramp]));
+        ctrl.play();
+        let out = render(&ctrl, 48000, 512);
+        assert!((out[1] - 0.5 / 4096.0).abs() < 1e-6);
+        assert!((out[3] - 1.5 / 4096.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pause_keeps_playhead_and_seek_during_play_wins() {
+        let ctrl = PlaybackController::new(AudioBuffer::new(48000, vec![vec![0.0; 48000]; 2]));
+        ctrl.play();
+        render(&ctrl, 48000, 1024);
+        assert!(ctrl.playhead_sample() <= ctrl.current_sample.load(Ordering::SeqCst));
+        ctrl.seek(100);
+        assert_eq!(ctrl.playhead_sample(), 100);
+        ctrl.pause();
+        assert_eq!(ctrl.current_sample.load(Ordering::SeqCst), 100);
+    }
 }

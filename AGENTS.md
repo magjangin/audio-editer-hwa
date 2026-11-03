@@ -41,14 +41,26 @@ Adobe Audition의 핵심 파형 편집기(Waveform Editor)를 순수 Rust 기술
    - 상단 미니맵 오버뷰의 뷰포트 마커를 잡고 좌우로 쓱쓱 밀면 파형이 1:1로 쭈루룩 연속 스크롤.
 6. **타임라인 눈금자 텍스트 겹침 방지 (Dynamic Ruler Auto-Spacing)**:
    - 라벨 간 최소 96픽셀의 시각적 여백을 강제 보장하는 동적 스텝 알고리즘(`0.0001s ~ 60s` 정밀 스케일)을 적용하여, 극도로 줌 인하거나 줌 아웃해도 시간 숫자가 절대 서로 겹치지 않고 쾌적하게 렌더링됨.
+   - 타임코드 포맷(`timecode.rs`)은 먼저 0.0001초 단위 정수로 반올림한 뒤 시/분/초로 나눈다. 소수부만 반올림하면 `4.99996초`가 `00:00:04.0000`이 되는 자리올림 누락이 생긴다.
+7. **저장은 원본을 망가뜨리지 않는다 (`file_ops.rs`)**:
+   - `Ctrl+S`는 **WAV로 열었거나 WAV로 저장한 파일**(`current_wav_format`이 `Some`)일 때만 그 경로에 덮어쓴다. MP3/OGG/FLAC 원본이나 데모 트랙은 `다른 이름으로 저장`(`Ctrl+Shift+S`)으로 넘어가며, 기본 파일명은 `원본이름.wav`.
+   - 저장 비트심도는 열었던 WAV의 포맷(16/24/32-bit int, 32-bit float)을 그대로 따른다. WAV가 아닌 원본은 16-bit.
+   - `🎵 신스 데모 트랙 생성`은 `current_filepath`를 지운다 (안 지우면 Ctrl+S가 직전에 연 파일을 데모로 덮어씀).
+8. **재생 정확도 = 오프셋 정확도 (`playback.rs`)**:
+   - 소스 샘플레이트 ≠ 장치 샘플레이트(예: 44.1k 파일 / Windows 기본 48k 장치)일 때 **소수 위치(f64) 선형 보간**으로 재생한다. 예전 `rate_ratio.round()`는 비율이 1로 반올림돼 8.8% 빠르고 높게 재생됐다.
+   - `current_sample`은 콜백이 *다음에 쓸* 위치라서 실제로 들리는 위치보다 (버퍼 + 출력 지연)만큼 앞선다. UI·마커·`📍 0마디 설정`은 모두 `PlaybackController::playhead_sample()`(콜백이 기록한 `PlayClock` = cpal `OutputCallbackInfo` 타임스탬프 기반 지연 보정 위치)을 쓴다. 일시정지 시 재생헤드를 들린 위치로 되돌린다.
+   - 지연 추정치는 cpal WASAPI의 "큐에 쌓인 장치 버퍼" 길이다. 블루투스 등 장치 자체의 하드웨어 지연은 포함되지 않는다.
+   - 콜백 끝에서 `compare_exchange`로 위치를 저장하므로, 재생 중 UI가 seek하면 그 값이 이긴다.
+9. **MP3/OGG gapless 디코딩 (`io.rs`)**: Symphonia `FormatOptions { enable_gapless: true }`로 인코더 딜레이/패딩을 잘라낸다. 실측: 1.0초 클릭 WAV를 LAME 192k로 인코딩하면 gapless 끔 → 클릭이 45205번째 샘플(+1105샘플 ≈ +25.06ms), 켬 → 정확히 44100번째 샘플, 길이도 원본과 같은 88200샘플.
+10. **텍스트 입력 중 단축키 차단 (`shortcuts.rs`)**: `ctx.wants_keyboard_input()`이면 Ctrl+S / Ctrl+Shift+S / Ctrl+O만 처리하고 나머지는 건너뛴다. 막지 않으면 마커 이름 편집 중 Backspace가 오디오 선택 구간을 지우고, Space·M·Ctrl+A/C/V도 편집 명령으로 가로채진다. `consume_key`는 Shift를 무시하고 매칭하므로 Ctrl+Shift+S를 Ctrl+S보다 먼저 검사한다.
 
 ---
 
 ## 3. 핵심 모듈 구조
 - `src/audio/buffer.rs`: 채널별 샘플 버퍼, 다단계 피크 밉맵, DSP 편집 연산, 묵음 삽입, 톤 제너레이터
 - `src/audio/marker.rs`: 마커(Marker) 데이터 모델 및 색상 팔레트
-- `src/audio/playback.rs`: CPAL 저지연 재생 엔진 및 원자적 재생헤드/피크 미터 컨트롤러
-- `src/audio/io.rs`: Hound(WAV) 및 Symphonia(OGG, MP3, FLAC 등) 디코딩 및 WAV 내보내기
+- `src/audio/playback.rs`: CPAL 저지연 재생 엔진(선형 보간 리샘플링), 원자적 재생헤드/피크 미터 컨트롤러, 출력 지연 보정 `playhead_sample()`
+- `src/audio/io.rs`: Hound(WAV) 및 Symphonia(OGG, MP3, FLAC 등, gapless) 디코딩, `WavFormat`(16/24/32-bit int·32-bit float) WAV 내보내기
 - `src/ui/theme.rs`: Audition 다크 & 민트 테마 및 맑은 고딕 한글 폰트 적용
 - `src/ui/waveform_view/`: 메인 파형 에디터 뷰 (책임별 하위 모듈로 분할)
   - `mod.rs`: `WaveformView` 구조체, 레이아웃 오케스트레이션(`show`), 공용 좌표 헬퍼(`time_to_x`, `pixel_to_sample`, `current_time`)
@@ -79,6 +91,9 @@ cargo run
 
 # 릴리즈 최적화 빌드
 cargo build --release
+
+# 단위 테스트 (타임코드 자리올림, 재생 리샘플링·재생헤드, WAV 포맷 왕복)
+cargo test
 ```
 
 ## 5. 단축키 및 인터랙션 안내
@@ -105,7 +120,8 @@ cargo build --release
 - `Ctrl + X` / `Ctrl + C` / `Ctrl + V`: 잘라내기 / 복사 / 붙여넣기
 - `Delete` / `Backspace`: 선택 영역 삭제
 - `Ctrl + O`: 오디오 파일 열기 (WAV, OGG, MP3, FLAC 등)
-- `Ctrl + S`: WAV 파일 저장
+- `Ctrl + S`: WAV 파일 저장 (WAV 원본이면 같은 비트심도로 덮어쓰기, 그 외에는 다른 이름으로 저장)
+- `Ctrl + Shift + S`: 다른 이름으로 저장 (`.wav` 확장자 강제)
 
 ## 6. 탐색기 "연결 프로그램" / 드래그 & 드롭
 - 실행 인자 첫 번째(`argv[1]`)가 파일이면 시작 시 자동 로드 (`AuditionApp::new` → `open_path`).
