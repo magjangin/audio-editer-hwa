@@ -61,7 +61,7 @@ impl<'a> WaveformView<'a> {
 
         let available_size = ui.available_size();
         let toolbar_height = 28.0;
-        let bpm_bar_height = if self.state.bpm_settings.enabled { 32.0 } else { 0.0 };
+        let bpm_bar_height = if self.state.bpm_settings.enabled { 60.0 } else { 0.0 };
         let overview_height = 46.0;
         let ruler_height = 26.0;
         let waveform_height = (available_size.y - toolbar_height - bpm_bar_height - overview_height - ruler_height - 10.0).max(120.0);

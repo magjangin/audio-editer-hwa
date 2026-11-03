@@ -1,5 +1,18 @@
 use std::ops::Range;
 
+use crate::audio::tempo::{OnsetEnvelope, TapTempo, TempoEstimate};
+
+/// BPM auto-estimation result and tap tempo state (BPM controls bar, second row).
+#[derive(Default)]
+pub struct TempoToolState {
+    /// Kept so ×2 / ÷2 can recompute the offset without re-analysing.
+    pub envelope: Option<OnsetEnvelope>,
+    pub estimate: Option<TempoEstimate>,
+    /// Shown instead of a result when the analysis could not run.
+    pub message: Option<String>,
+    pub taps: TapTempo,
+}
+
 #[derive(Clone, Debug)]
 pub struct BpmSettings {
     pub enabled: bool,
@@ -77,6 +90,7 @@ pub struct WaveformViewState {
     pub pan_start_x: f32,
     pub pan_start_view_start: f32,
     pub bpm_settings: BpmSettings,
+    pub tempo: TempoToolState,
 }
 
 impl WaveformViewState {
@@ -94,6 +108,7 @@ impl WaveformViewState {
             pan_start_x: 0.0,
             pan_start_view_start: 0.0,
             bpm_settings: BpmSettings::default(),
+            tempo: TempoToolState::default(),
         }
     }
 

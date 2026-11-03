@@ -143,6 +143,116 @@ impl<'a> WaveformView<'a> {
                 self.jump_to_beat(next_t, total_duration);
             }
         });
+
+        self.draw_tempo_tools(ui);
+    }
+
+    /// Second BPM row: auto estimation, tap tempo and one-beat offset nudges.
+    fn draw_tempo_tools(&mut self, ui: &mut Ui) {
+        // An edit that changed the length makes the analysed timings stale.
+        if self.state.tempo.envelope.as_ref().is_some_and(|e| e.source_len != self.buffer.num_samples()) {
+            self.state.tempo.envelope = None;
+            self.state.tempo.estimate = None;
+        }
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            let selection = self.state.selection.clone().filter(|s| s.end > s.start);
+            let analyze_label = if selection.is_some() { "🔎 BPM 자동 추정 (선택 구간)" } else { "🔎 BPM 자동 추정" };
+            if ui
+                .button(analyze_label)
+                .on_hover_text("킥·스네어 어택을 분석해 BPM과 0마디 오프셋을 추정합니다. 반영하려면 '적용'을 누르세요.\n배속(87 ↔ 174 등)은 소리만으로 구분이 안 되므로, 먼저 탭(T)을 4번 이상 하면 그 BPM에 가까운 배속을 고르고, 탭이 없으면 105~210 BPM 범위로 맞춥니다.\n인트로가 길거나 BPM이 바뀌는 곡은 박자가 일정한 구간을 선택한 뒤 실행하세요.")
+                .clicked()
+            {
+                self.run_tempo_estimate(selection.unwrap_or(0..self.buffer.num_samples()));
+            }
+
+            if let Some(est) = self.state.tempo.estimate.clone() {
+                let raw = if est.bpm != est.raw_bpm { format!(" (원값 {:.3})", est.raw_bpm) } else { String::new() };
+                ui.label(
+                    egui::RichText::new(format!("추정: {} BPM{} · 오프셋 {:.1} ms", trim_bpm(est.bpm), raw, est.offset_sec * 1000.0))
+                        .color(Color32::from_rgb(245, 158, 11)),
+                );
+                if ui.button("적용").on_hover_text("추정한 BPM과 오프셋을 그리드에 반영합니다").clicked() {
+                    self.state.bpm_settings.bpm = est.bpm;
+                    self.state.bpm_settings.offset_ms = est.offset_sec * 1000.0;
+                }
+                if ui.small_button("×2").on_hover_text("반 배속으로 잡혔을 때: BPM을 두 배로").clicked() {
+                    self.rescale_estimate(2.0);
+                }
+                if ui.small_button("÷2").on_hover_text("두 배속으로 잡혔을 때: BPM을 절반으로").clicked() {
+                    self.rescale_estimate(0.5);
+                }
+            } else if let Some(msg) = &self.state.tempo.message {
+                ui.label(egui::RichText::new(msg).size(11.0).color(AuditionTheme::TEXT_MUTED));
+            }
+
+            ui.separator();
+
+            if ui.button("👆 탭 (T)").on_hover_text("곡을 재생하면서 박자에 맞춰 누르세요 (2초 쉬면 새로 시작)").clicked() {
+                self.state.tempo.taps.tap();
+            }
+            match self.state.tempo.taps.bpm() {
+                Some(bpm) => {
+                    ui.label(format!("탭 BPM: {:.2} ({}회)", bpm, self.state.tempo.taps.count()));
+                    if ui.button("탭 적용").on_hover_text("탭 BPM을 소수점 둘째 자리로 반올림해 적용합니다 (오프셋은 그대로)").clicked() {
+                        self.state.bpm_settings.bpm = ((bpm * 100.0).round() / 100.0).clamp(10.0, 999.0);
+                    }
+                }
+                None => {
+                    ui.label(
+                        egui::RichText::new(format!("박자에 맞춰 {}번 이상 탭", crate::audio::tempo::TapTempo::MIN_TAPS))
+                            .size(11.0)
+                            .color(AuditionTheme::TEXT_MUTED),
+                    );
+                }
+            }
+
+            ui.separator();
+
+            // 다운비트(마디 첫 박)가 한 박 어긋났을 때 오프셋을 한 박(4분음표)씩 옮긴다.
+            let beat_ms = 60_000.0 / self.state.bpm_settings.bpm.max(1.0);
+            if ui.button("오프셋 −1박").on_hover_text("0마디를 한 박 앞으로 옮깁니다").clicked() {
+                self.state.bpm_settings.offset_ms -= beat_ms;
+            }
+            if ui.button("오프셋 +1박").on_hover_text("0마디를 한 박 뒤로 옮깁니다").clicked() {
+                self.state.bpm_settings.offset_ms += beat_ms;
+            }
+        });
+    }
+
+    fn run_tempo_estimate(&mut self, range: std::ops::Range<usize>) {
+        use crate::audio::tempo::{OnsetEnvelope, DEFAULT_MAX_BPM, DEFAULT_MIN_BPM, MIN_ANALYSIS_SEC};
+
+        let tempo = &mut self.state.tempo;
+        tempo.estimate = None;
+        tempo.message = None;
+        match OnsetEnvelope::analyze(self.buffer, range) {
+            Some(env) => {
+                tempo.estimate = env.estimate(DEFAULT_MIN_BPM, DEFAULT_MAX_BPM, tempo.taps.bpm());
+                if tempo.estimate.is_none() {
+                    tempo.message = Some("박자를 찾지 못했습니다.".to_string());
+                }
+                tempo.envelope = Some(env);
+            }
+            None => {
+                tempo.envelope = None;
+                tempo.message = Some(format!("분석하려면 {:.0}초 이상의 구간이 필요합니다.", MIN_ANALYSIS_SEC));
+            }
+        }
+    }
+
+    /// ×2 / ÷2 octave correction; recomputes the offset for the new beat period.
+    fn rescale_estimate(&mut self, factor: f64) {
+        let tempo = &mut self.state.tempo;
+        let (Some(env), Some(est)) = (&tempo.envelope, &mut tempo.estimate) else {
+            return;
+        };
+        let bpm = (est.bpm * factor).clamp(10.0, 999.0);
+        est.raw_bpm = (est.raw_bpm * factor).clamp(10.0, 999.0);
+        est.bpm = bpm;
+        est.offset_sec = env.offset_for(bpm);
     }
 
     /// Seeks the playhead to `beat_time` and centers the viewport around it.
@@ -156,4 +266,10 @@ impl<'a> WaveformView<'a> {
         self.state.view_start_sec = new_start;
         self.state.view_end_sec = new_start + span;
     }
+}
+
+/// "174" for integer BPM, "151.5" / "151.25" otherwise.
+fn trim_bpm(bpm: f64) -> String {
+    let s = format!("{:.2}", bpm);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }

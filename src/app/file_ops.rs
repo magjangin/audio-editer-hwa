@@ -34,6 +34,7 @@ impl AuditionApp {
                 self.marker_counter = 1;
                 self.waveform_state.reset_view_to_fit(duration);
                 self.waveform_state.selection = None;
+                self.waveform_state.tempo = Default::default();
                 self.status_message = format!(
                     "파일 로드 완료: {:?} ({} Hz, {} 채널, {:.2}초)",
                     path.file_name().unwrap_or_default(),
