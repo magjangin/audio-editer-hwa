@@ -33,6 +33,11 @@ impl AuditionApp {
             self.controller.seek(0);
         }
 
+        // T: Tap tempo (only while the BPM grid bar, which shows the result, is visible)
+        if self.waveform_state.bpm_settings.enabled && pressed(Modifiers::NONE, Key::T) {
+            self.waveform_state.tempo.taps.tap();
+        }
+
         // M: Add Marker
         if pressed(Modifiers::NONE, Key::M) {
             self.add_marker();
