@@ -1,3 +1,5 @@
+[한국어](ui-waveform-and-controls.md) · [English](../docs-en/ui-waveform-and-controls.md) · [日本語](../docs-ja/ui-waveform-and-controls.md) · [简体中文](../docs-zh-CN/ui-waveform-and-controls.md)
+
 # 파형 UI 설계, 렌더링 및 단축키·인터랙션
 
 ## 1. 파형 뷰 및 UI 설계 의도 (Design Rationale)
