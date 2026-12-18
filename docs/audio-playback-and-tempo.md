@@ -1,3 +1,5 @@
+[한국어](audio-playback-and-tempo.md) · [English](../docs-en/audio-playback-and-tempo.md) · [日本語](../docs-ja/audio-playback-and-tempo.md) · [简体中文](../docs-zh-CN/audio-playback-and-tempo.md)
+
 # 오디오 재생, 파일 I/O 및 BPM·오프셋 추정
 
 ## 1. 재생 정확도 = 오프셋 정확도 (`playback.rs`)

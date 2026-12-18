@@ -1,3 +1,5 @@
+[한국어](architecture-and-modules.md) · [English](../docs-en/architecture-and-modules.md) · [日本語](../docs-ja/architecture-and-modules.md) · [简体中文](../docs-zh-CN/architecture-and-modules.md)
+
 # 아키텍처, 모듈 구조 및 시스템 연동
 
 ## 1. 프로젝트 아키텍처 & 런타임 스택
