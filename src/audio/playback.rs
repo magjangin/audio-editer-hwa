@@ -142,9 +142,10 @@ impl PlaybackController {
     }
 
     pub fn replace_buffer(&self, new_buf: AudioBuffer) {
-        let mut buf_guard = self.buffer.write().unwrap();
-        *buf_guard = new_buf;
-        self.current_sample.store(0, Ordering::SeqCst);
+        if let Ok(mut buf_guard) = self.buffer.write() {
+            *buf_guard = new_buf;
+            self.current_sample.store(0, Ordering::SeqCst);
+        }
     }
 }
 
@@ -267,7 +268,12 @@ fn write_audio_data(
 
     let total_samples = buf_guard.num_samples();
     let src_rate = buf_guard.sample_rate;
-    if total_samples == 0 || src_rate == 0 {
+    if total_samples == 0
+        || src_rate == 0
+        || device_channels == 0
+        || device_sample_rate == 0
+        || buf_guard.channels.is_empty()
+    {
         output.fill(0.0);
         return;
     }
@@ -419,5 +425,18 @@ mod tests {
         assert_eq!(ctrl.playhead_sample(), 100);
         ctrl.pause();
         assert_eq!(ctrl.current_sample.load(Ordering::SeqCst), 100);
+    }
+
+    #[test]
+    fn write_audio_data_guards_zero_channels_and_rate() {
+        let ctrl = PlaybackController::new(AudioBuffer::new(48000, vec![vec![0.5; 64]; 2]));
+        ctrl.play();
+        let mut state = StreamState::default();
+        let mut out = vec![1.0f32; 16];
+        write_audio_data(&mut out, 0, 48000, Duration::ZERO, &ctrl, &mut state);
+        assert!(out.iter().all(|&s| s == 0.0));
+        out.fill(1.0);
+        write_audio_data(&mut out, 2, 0, Duration::ZERO, &ctrl, &mut state);
+        assert!(out.iter().all(|&s| s == 0.0));
     }
 }

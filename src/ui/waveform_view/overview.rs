@@ -112,11 +112,13 @@ impl<'a> WaveformView<'a> {
                         self.state.pan(delta_sec, total_duration);
                     }
                     OverviewDragMode::ResizeLeft => {
-                        let new_start = (self.state.view_start_sec + delta_sec).clamp(0.0, self.state.view_end_sec - 0.001);
+                        let max_start = (self.state.view_end_sec - 0.001).max(0.0);
+                        let new_start = (self.state.view_start_sec + delta_sec).clamp(0.0, max_start);
                         self.state.view_start_sec = new_start;
                     }
                     OverviewDragMode::ResizeRight => {
-                        let new_end = (self.state.view_end_sec + delta_sec).clamp(self.state.view_start_sec + 0.001, total_duration);
+                        let min_end = (self.state.view_start_sec + 0.001).min(total_duration);
+                        let new_end = (self.state.view_end_sec + delta_sec).clamp(min_end, total_duration);
                         self.state.view_end_sec = new_end;
                     }
                     OverviewDragMode::None => {}

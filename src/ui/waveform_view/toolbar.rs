@@ -262,7 +262,7 @@ impl<'a> WaveformView<'a> {
 
         // Center view around target beat
         let span = self.state.view_span();
-        let new_start = (beat_time as f32 - span * 0.5).clamp(0.0, total_duration - span);
+        let new_start = (beat_time as f32 - span * 0.5).clamp(0.0, (total_duration - span).max(0.0));
         self.state.view_start_sec = new_start;
         self.state.view_end_sec = new_start + span;
     }

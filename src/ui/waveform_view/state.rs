@@ -36,7 +36,7 @@ impl Default for BpmSettings {
 
 impl BpmSettings {
     pub fn tick_interval_sec(&self) -> f64 {
-        if self.bpm <= 0.0 {
+        if !self.bpm.is_finite() || self.bpm <= 0.0 {
             return 0.5;
         }
         // Measure = 240 / BPM (from offset tool / BMS formula)

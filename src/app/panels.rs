@@ -82,7 +82,7 @@ impl AuditionApp {
                         let time_str = if let Some(buf) = &buf_guard {
                             format_precise_timestamp(buf.sample_to_time(m.start_sample))
                         } else {
-                            "00:00:00.000".to_string()
+                            "00:00:00.0000".to_string()
                         };
 
                         ui.group(|ui| {

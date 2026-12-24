@@ -1,6 +1,9 @@
 /// Rounds `sec` to `10^-digits` units first, then splits it, so a carry
 /// (e.g. 4.99996s -> 5.0000s) reaches the seconds/minutes fields.
 fn rounded_units(sec: f32, digits: u32) -> (u64, u64) {
+    if !sec.is_finite() {
+        return (0, 0);
+    }
     let scale = 10u64.pow(digits);
     let units = (sec.max(0.0) as f64 * scale as f64).round() as u64;
     (units / scale, units % scale)
@@ -38,5 +41,7 @@ mod tests {
         assert_eq!(format_precise_timestamp(4.1214), "00:00:04.1214");
         assert_eq!(format_ms_timestamp(4.125), "00:04.1250");
         assert_eq!(format_timestamp(0.0), "00:00.00");
+        assert_eq!(format_precise_timestamp(f32::NAN), "00:00:00.0000");
+        assert_eq!(format_precise_timestamp(f32::INFINITY), "00:00:00.0000");
     }
 }

@@ -125,7 +125,7 @@ impl<'a> WaveformView<'a> {
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 let dx = pos.x - self.state.pan_start_x;
                 let dt = -dx / wave_rect.width() * view_span;
-                let target_start = (self.state.pan_start_view_start + dt).clamp(0.0, total_duration - view_span);
+                let target_start = (self.state.pan_start_view_start + dt).clamp(0.0, (total_duration - view_span).max(0.0));
                 self.state.view_start_sec = target_start;
                 self.state.view_end_sec = target_start + view_span;
             }

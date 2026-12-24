@@ -178,6 +178,9 @@ impl OnsetEnvelope {
     /// First beat (seconds, whole-buffer time) at the music start for a given BPM:
     /// the earliest beat whose onset is at least half the median beat onset.
     pub fn offset_for(&self, bpm: f64) -> f64 {
+        if !bpm.is_finite() || bpm <= 0.0 {
+            return self.start_sec;
+        }
         let period = 60.0 / bpm;
         let mut phase = self.beat_phase(bpm);
         // A beat a hair before the region start (e.g. music starting at exactly 0s).
@@ -474,6 +477,16 @@ mod tests {
     fn too_short_region_is_rejected() {
         let buf = click_track(120.0, 0.0, 2.0, 44100);
         assert!(OnsetEnvelope::analyze(&buf, 0..buf.num_samples()).is_none());
+    }
+
+    #[test]
+    fn offset_for_guards_non_finite_and_zero_bpm() {
+        let buf = click_track(120.0, 0.0, 5.0, 44100);
+        let env = OnsetEnvelope::analyze(&buf, 0..buf.num_samples()).unwrap();
+        assert_eq!(env.offset_for(0.0), 0.0);
+        assert_eq!(env.offset_for(-120.0), 0.0);
+        assert_eq!(env.offset_for(f64::NAN), 0.0);
+        assert_eq!(env.offset_for(f64::INFINITY), 0.0);
     }
 
     #[test]

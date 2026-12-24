@@ -58,6 +58,9 @@ fn load_wav_hound(path: &Path) -> Result<(AudioBuffer, Option<WavFormat>)> {
     let spec = reader.spec();
     let num_channels = spec.channels as usize;
     let sample_rate = spec.sample_rate;
+    if num_channels == 0 || sample_rate == 0 {
+        return Err(anyhow!("Invalid WAV header: zero channels or sample rate"));
+    }
 
     let mut channels: Vec<Vec<f32>> = (0..num_channels).map(|_| Vec::new()).collect();
 
@@ -137,6 +140,9 @@ fn load_audio_symphonia(path: &Path) -> Result<AudioBuffer> {
         .channels
         .map(|c| c.count())
         .unwrap_or(2);
+    if sample_rate == 0 || channels_count == 0 {
+        return Err(anyhow!("Invalid audio stream parameters: zero channels or sample rate"));
+    }
 
     let dec_opts: DecoderOptions = Default::default();
     let mut decoder = symphonia::default::get_codecs()

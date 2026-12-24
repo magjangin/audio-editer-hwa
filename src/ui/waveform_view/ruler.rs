@@ -97,7 +97,7 @@ impl<'a> WaveformView<'a> {
     /// Draw BPM Measure and Beat Grid (From offset tool: measure #F59E0B, beat #38BDF8)
     pub(super) fn draw_bpm_grid(&self, painter: &Painter, ruler_rect: Rect, wave_rect: Rect, total_duration: f32) {
         let bpm = self.state.bpm_settings.bpm;
-        if bpm <= 0.0 {
+        if !bpm.is_finite() || bpm <= 0.0 {
             return;
         }
 

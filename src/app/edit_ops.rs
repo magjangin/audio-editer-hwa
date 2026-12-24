@@ -130,7 +130,7 @@ impl AuditionApp {
     }
 
     pub(super) fn apply_insert_silence(&mut self, duration_sec: f32) {
-        if duration_sec <= 0.0 {
+        if !duration_sec.is_finite() || duration_sec <= 0.0 {
             return;
         }
         self.push_undo();
