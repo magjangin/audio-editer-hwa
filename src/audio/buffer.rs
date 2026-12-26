@@ -69,10 +69,11 @@ impl AudioBuffer {
     }
 
     pub fn time_to_sample(&self, time: f32) -> usize {
-        if time <= 0.0 {
+        if !time.is_finite() || time <= 0.0 {
             0
         } else {
-            ((time * self.sample_rate as f32) as usize).min(self.num_samples())
+            let max = self.num_samples();
+            ((time as f64 * self.sample_rate as f64).min(max as f64)) as usize
         }
     }
 
@@ -83,29 +84,70 @@ impl AudioBuffer {
             return;
         }
 
-        for &factor in Self::MIPMAP_FACTORS {
+        // Level 0 scans raw samples once; higher levels aggregate the previous level
+        // with exact sample-count weighting for the trailing partial block.
+        let mut prev_factor: usize = 1;
+        for (level_idx, &factor) in Self::MIPMAP_FACTORS.iter().enumerate() {
             let mut ch_peaks = Vec::with_capacity(num_ch);
-            for ch in &self.channels {
-                let chunks = ch.chunks(factor);
-                let mut peaks = Vec::with_capacity(chunks.len());
-                for chunk in chunks {
-                    let mut min = 0.0f32;
-                    let mut max = 0.0f32;
-                    let mut sum_sq = 0.0f32;
-                    for &s in chunk {
-                        if s < min { min = s; }
-                        if s > max { max = s; }
-                        sum_sq += s * s;
+            if level_idx == 0 {
+                for ch in &self.channels {
+                    let chunks = ch.chunks(factor);
+                    let mut peaks = Vec::with_capacity(chunks.len());
+                    for chunk in chunks {
+                        let mut min = 0.0f32;
+                        let mut max = 0.0f32;
+                        let mut sum_sq = 0.0f64;
+                        for &s in chunk {
+                            if !s.is_finite() {
+                                continue;
+                            }
+                            if s < min { min = s; }
+                            if s > max { max = s; }
+                            let sf = s as f64;
+                            sum_sq += sf * sf;
+                        }
+                        let rms = (sum_sq / chunk.len() as f64).sqrt() as f32;
+                        peaks.push(PeakSample { min, max, rms });
                     }
-                    let rms = (sum_sq / chunk.len() as f32).sqrt();
-                    peaks.push(PeakSample { min, max, rms });
+                    ch_peaks.push(peaks);
                 }
-                ch_peaks.push(peaks);
+            } else {
+                let ratio = factor / prev_factor;
+                let prev_peaks = &self.mipmaps[level_idx - 1].peaks;
+                for (ch_idx, prev_ch) in prev_peaks.iter().enumerate() {
+                    let ch_len = self.channels[ch_idx].len();
+                    let n_blocks = ch_len.div_ceil(factor);
+                    let mut peaks = Vec::with_capacity(n_blocks);
+                    for (out_idx, chunk) in prev_ch.chunks(ratio).enumerate() {
+                        let mut min = 0.0f32;
+                        let mut max = 0.0f32;
+                        let mut weighted_sq = 0.0f64;
+                        let mut total_count: usize = 0;
+                        let base_prev_idx = out_idx * ratio;
+                        for (j, p) in chunk.iter().enumerate() {
+                            if p.min < min { min = p.min; }
+                            if p.max > max { max = p.max; }
+                            let sample_start = (base_prev_idx + j) * prev_factor;
+                            let count = ch_len.saturating_sub(sample_start).min(prev_factor);
+                            let r = p.rms as f64;
+                            weighted_sq += r * r * count as f64;
+                            total_count += count;
+                        }
+                        let rms = if total_count > 0 {
+                            (weighted_sq / total_count as f64).sqrt() as f32
+                        } else {
+                            0.0
+                        };
+                        peaks.push(PeakSample { min, max, rms });
+                    }
+                    ch_peaks.push(peaks);
+                }
             }
             self.mipmaps.push(MipmapLevel {
                 block_size: factor,
                 peaks: ch_peaks,
             });
+            prev_factor = factor;
         }
     }
 
@@ -135,6 +177,7 @@ impl AudioBuffer {
         // Find appropriate mipmap level if sample density is high
         let best_level = self.mipmaps.iter().rev().find(|m| {
             (m.block_size as f32) <= samples_per_bucket * 0.75
+                && m.peaks.get(channel).is_some_and(|p| !p.is_empty())
         });
 
         if let Some(level) = best_level {
@@ -147,9 +190,11 @@ impl AudioBuffer {
                     continue;
                 }
 
-                let b_start_idx = bucket_start / b_size;
-                let b_end_idx = bucket_end.div_ceil(b_size);
-                let b_end_idx = b_end_idx.min(ch_peaks.len());
+                let b_start_idx = (bucket_start / b_size).min(ch_peaks.len());
+                let b_end_idx = bucket_end.div_ceil(b_size).min(ch_peaks.len());
+                if b_start_idx >= b_end_idx {
+                    continue;
+                }
 
                 let mut min = 0.0f32;
                 let mut max = 0.0f32;
@@ -290,6 +335,9 @@ impl AudioBuffer {
     }
 
     pub fn normalize_range(&mut self, range: Range<usize>, target_peak_linear: f32) {
+        if !target_peak_linear.is_finite() || target_peak_linear < 0.0 {
+            return;
+        }
         let total = self.num_samples();
         let start = range.start.min(total);
         let end = range.end.min(total);
@@ -337,15 +385,19 @@ impl AudioBuffer {
 
     /// Generates a rich demo track: Stereophonic electronic synth arpeggio + pad + beats
     pub fn generate_demo_track(sample_rate: u32, duration_secs: f32) -> Self {
-        let total_samples = (sample_rate as f32 * duration_secs) as usize;
+        if sample_rate == 0 || !duration_secs.is_finite() || duration_secs <= 0.0 {
+            return Self::empty(sample_rate, 2);
+        }
+        const MAX_DEMO_SAMPLES: usize = 64 * 1024 * 1024;
+        let total_samples = ((sample_rate as f64 * duration_secs as f64).min(MAX_DEMO_SAMPLES as f64)) as usize;
         let mut left = Vec::with_capacity(total_samples);
         let mut right = Vec::with_capacity(total_samples);
 
         // Chord frequencies (C-minor: C4, Eb4, G4, Bb4)
         let chord = [261.63, 311.13, 392.00, 466.16, 523.25];
         let bpm = 128.0;
-        let samples_per_beat = (sample_rate as f32 * (60.0 / bpm)) as usize;
-        let step_samples = samples_per_beat / 4; // 16th notes
+        let samples_per_beat = ((sample_rate as f32 * (60.0 / bpm)) as usize).max(1);
+        let step_samples = (samples_per_beat / 4).max(1); // 16th notes
 
         for i in 0..total_samples {
             let t = i as f32 / sample_rate as f32;
@@ -380,5 +432,59 @@ impl AudioBuffer {
         }
 
         Self::new(sample_rate, vec![left, right])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hierarchical_mipmaps_match_direct_rms_with_partial_tail() {
+        // Non-multiple of 4096 so every mipmap level has a partial tail block.
+        let samples: Vec<f32> = (0..5003).map(|i| ((i as f32) * 0.031).sin() * 0.8).collect();
+        let buf = AudioBuffer::new(44100, vec![samples.clone()]);
+        assert_eq!(buf.mipmaps.len(), AudioBuffer::MIPMAP_FACTORS.len());
+
+        for level in &buf.mipmaps {
+            let expected_blocks = samples.len().div_ceil(level.block_size);
+            assert_eq!(level.peaks[0].len(), expected_blocks);
+            for (b_idx, chunk) in samples.chunks(level.block_size).enumerate() {
+                let mut min = 0.0f32;
+                let mut max = 0.0f32;
+                let mut sum_sq = 0.0f64;
+                for &s in chunk {
+                    min = min.min(s);
+                    max = max.max(s);
+                    sum_sq += (s as f64) * (s as f64);
+                }
+                let rms = (sum_sq / chunk.len() as f64).sqrt() as f32;
+                let p = &level.peaks[0][b_idx];
+                assert!((p.min - min).abs() < 1e-6);
+                assert!((p.max - max).abs() < 1e-6);
+                assert!((p.rms - rms).abs() < 1e-5, "block_size={} idx={}: {} vs {}", level.block_size, b_idx, p.rms, rms);
+            }
+        }
+    }
+
+    #[test]
+    fn guards_non_finite_and_zero_rate_inputs() {
+        let mut buf = AudioBuffer::new(44100, vec![vec![0.5, f32::NAN, -0.5]]);
+        assert_eq!(buf.time_to_sample(f32::NAN), 0);
+        assert_eq!(buf.time_to_sample(-1.0), 0);
+        assert_eq!(buf.time_to_sample(f32::INFINITY), 0);
+        assert_eq!(buf.time_to_sample(10.0), 3);
+
+        buf.normalize_range(0..3, f32::NAN);
+        buf.normalize_range(0..3, f32::INFINITY);
+        buf.normalize_range(0..3, -1.0);
+        assert_eq!(buf.channels[0][0], 0.5);
+
+        assert!(buf.mipmaps[0].peaks[0][0].rms.is_finite());
+
+        assert_eq!(AudioBuffer::generate_demo_track(0, 1.0).num_samples(), 0);
+        assert_eq!(AudioBuffer::generate_demo_track(44100, f32::NAN).num_samples(), 0);
+        assert_eq!(AudioBuffer::generate_demo_track(44100, 0.0).num_samples(), 0);
+        assert_eq!(AudioBuffer::generate_demo_track(44100, -2.0).num_samples(), 0);
     }
 }

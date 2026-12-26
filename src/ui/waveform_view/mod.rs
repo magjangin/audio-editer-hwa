@@ -139,12 +139,19 @@ impl<'a> WaveformView<'a> {
     /// Converts a time (seconds) to an x pixel coordinate inside `rect` for the current viewport.
     fn time_to_x(&self, time_sec: f32, rect: Rect) -> f32 {
         let view_span = self.state.view_span();
+        if !view_span.is_finite() || view_span <= 0.0 || !time_sec.is_finite() || !rect.width().is_finite() {
+            return rect.min.x;
+        }
         rect.min.x + ((time_sec - self.state.view_start_sec) / view_span) * rect.width()
     }
 
     fn pixel_to_sample(&self, pixel_x: f32, rect: Rect) -> usize {
-        let ratio = ((pixel_x - rect.min.x) / rect.width()).clamp(0.0, 1.0);
+        let width = rect.width();
         let view_span = self.state.view_span();
+        if width <= 0.0 || !view_span.is_finite() || view_span <= 0.0 || !pixel_x.is_finite() {
+            return 0;
+        }
+        let ratio = ((pixel_x - rect.min.x) / width).clamp(0.0, 1.0);
         let time = self.state.view_start_sec + ratio * view_span;
         self.buffer.time_to_sample(time)
     }

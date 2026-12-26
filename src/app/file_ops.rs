@@ -27,6 +27,7 @@ impl AuditionApp {
                 let num_ch = buf.num_channels();
                 let rate = buf.sample_rate;
                 self.controller.stop();
+                self.controller.set_loop_range(None);
                 self.controller.replace_buffer(buf);
                 self.undo_stack.clear();
                 self.redo_stack.clear();

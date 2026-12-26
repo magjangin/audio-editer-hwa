@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::fs::File;
 use std::path::Path;
 use anyhow::{anyhow, Result};
@@ -11,6 +12,60 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 use super::buffer::AudioBuffer;
+
+/// 디코딩 시 과도한 메모리 할당(OOM)을 막기 위한 총 샘플 수 상한 (f32 기준 약 2 GiB).
+const MAX_TOTAL_SAMPLES: usize = 512 * 1024 * 1024;
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Windows 예약 장치명(CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM1..9, LPT1..9)과
+/// 끝 점/공백·빈 파일명·디렉터리 경로를 차단한다.
+pub fn validate_output_path(path: &Path) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(anyhow!("출력 파일 경로가 비어 있습니다."));
+    }
+    if path.is_dir() {
+        return Err(anyhow!("출력 경로가 디렉터리입니다: {}", path.display()));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("유효하지 않은 출력 파일 이름입니다."))?;
+    if file_name.is_empty() || file_name.ends_with('.') || file_name.ends_with(' ') {
+        return Err(anyhow!(
+            "출력 파일 이름은 비어 있거나 점(.)·공백으로 끝날 수 없습니다: {}",
+            file_name
+        ));
+    }
+    let stem = file_name
+        .split('.')
+        .next()
+        .unwrap_or(file_name)
+        .trim_end_matches([' ', '.'])
+        .to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
+    if is_reserved {
+        return Err(anyhow!(
+            "Windows 예약 장치명은 파일 이름으로 사용할 수 없습니다: {}",
+            file_name
+        ));
+    }
+    Ok(())
+}
+
+/// 디코더가 채널별로 미세하게 다른 길이를 돌려준 경우 공통 최소 길이로 맞춘다.
+fn truncate_channels_to_min(channels: &mut [Vec<f32>]) {
+    if let Some(min_len) = channels.iter().map(Vec::len).min() {
+        for ch in channels {
+            ch.truncate(min_len);
+        }
+    }
+}
 
 /// WAV 샘플 포맷. 열었던 WAV를 같은 비트심도로 다시 저장하는 데 쓴다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,11 +118,16 @@ fn load_wav_hound(path: &Path) -> Result<(AudioBuffer, Option<WavFormat>)> {
     }
 
     let mut channels: Vec<Vec<f32>> = (0..num_channels).map(|_| Vec::new()).collect();
+    let mut total_pushed: usize = 0;
 
     let format = match (spec.sample_format, spec.bits_per_sample) {
         (hound::SampleFormat::Float, 32) => {
             let mut ch = 0;
             for sample in reader.samples::<f32>() {
+                total_pushed = total_pushed
+                    .checked_add(1)
+                    .filter(|&n| n <= MAX_TOTAL_SAMPLES)
+                    .ok_or_else(|| anyhow!("Audio file exceeds maximum supported size"))?;
                 channels[ch].push(sample?);
                 ch = (ch + 1) % num_channels;
             }
@@ -76,6 +136,10 @@ fn load_wav_hound(path: &Path) -> Result<(AudioBuffer, Option<WavFormat>)> {
         (hound::SampleFormat::Int, 16) => {
             let mut ch = 0;
             for sample in reader.samples::<i16>() {
+                total_pushed = total_pushed
+                    .checked_add(1)
+                    .filter(|&n| n <= MAX_TOTAL_SAMPLES)
+                    .ok_or_else(|| anyhow!("Audio file exceeds maximum supported size"))?;
                 channels[ch].push(sample? as f32 / 32768.0);
                 ch = (ch + 1) % num_channels;
             }
@@ -84,6 +148,10 @@ fn load_wav_hound(path: &Path) -> Result<(AudioBuffer, Option<WavFormat>)> {
         (hound::SampleFormat::Int, 24) => {
             let mut ch = 0;
             for sample in reader.samples::<i32>() {
+                total_pushed = total_pushed
+                    .checked_add(1)
+                    .filter(|&n| n <= MAX_TOTAL_SAMPLES)
+                    .ok_or_else(|| anyhow!("Audio file exceeds maximum supported size"))?;
                 channels[ch].push(sample? as f32 / 8388608.0);
                 ch = (ch + 1) % num_channels;
             }
@@ -92,6 +160,10 @@ fn load_wav_hound(path: &Path) -> Result<(AudioBuffer, Option<WavFormat>)> {
         (hound::SampleFormat::Int, 32) => {
             let mut ch = 0;
             for sample in reader.samples::<i32>() {
+                total_pushed = total_pushed
+                    .checked_add(1)
+                    .filter(|&n| n <= MAX_TOTAL_SAMPLES)
+                    .ok_or_else(|| anyhow!("Audio file exceeds maximum supported size"))?;
                 channels[ch].push(sample? as f32 / 2147483648.0);
                 ch = (ch + 1) % num_channels;
             }
@@ -100,6 +172,7 @@ fn load_wav_hound(path: &Path) -> Result<(AudioBuffer, Option<WavFormat>)> {
         _ => return Err(anyhow!("Unsupported WAV sample format")),
     };
 
+    truncate_channels_to_min(&mut channels);
     Ok((AudioBuffer::new(sample_rate, channels), Some(format)))
 }
 
@@ -151,6 +224,7 @@ fn load_audio_symphonia(path: &Path) -> Result<AudioBuffer> {
 
     let mut sample_buf: Option<SampleBuffer<f32>> = None;
     let mut channel_data: Vec<Vec<f32>> = (0..channels_count).map(|_| Vec::new()).collect();
+    let mut total_pushed: usize = 0;
 
     loop {
         let packet = match format.next_packet() {
@@ -180,6 +254,10 @@ fn load_audio_symphonia(path: &Path) -> Result<AudioBuffer> {
                 if let Some(buf) = &mut sample_buf {
                     buf.copy_interleaved_ref(decoded);
                     let samples = buf.samples();
+                    total_pushed = total_pushed
+                        .checked_add(samples.len())
+                        .filter(|&n| n <= MAX_TOTAL_SAMPLES)
+                        .ok_or_else(|| anyhow!("Audio file exceeds maximum supported size"))?;
                     let chs = channels_count;
                     for (i, &s) in samples.iter().enumerate() {
                         let ch_idx = i % chs;
@@ -195,13 +273,24 @@ fn load_audio_symphonia(path: &Path) -> Result<AudioBuffer> {
         }
     }
 
+    truncate_channels_to_min(&mut channel_data);
     Ok(AudioBuffer::new(sample_rate, channel_data))
 }
 
 pub fn save_wav<P: AsRef<Path>>(path: P, buffer: &AudioBuffer, format: WavFormat) -> Result<()> {
+    let target_path = path.as_ref();
+    validate_output_path(target_path)?;
+
     let num_channels = buffer.num_channels();
-    if num_channels == 0 || buffer.num_samples() == 0 {
+    let total_samples = buffer.num_samples();
+    if num_channels == 0 || total_samples == 0 {
         return Err(anyhow!("Cannot save empty audio buffer"));
+    }
+    if buffer.sample_rate == 0 {
+        return Err(anyhow!("Cannot save audio buffer with zero sample rate"));
+    }
+    if buffer.channels.iter().any(|c| c.len() != total_samples) {
+        return Err(anyhow!("Cannot save audio buffer with mismatched channel lengths"));
     }
 
     let channels_u16 = u16::try_from(num_channels)
@@ -219,28 +308,28 @@ pub fn save_wav<P: AsRef<Path>>(path: P, buffer: &AudioBuffer, format: WavFormat
         sample_format,
     };
 
-    // 같은 폴더의 임시 파일에 완전히 쓴 뒤 교체해, 저장 도중 실패해도 원본 WAV가 잘리지 않게 한다.
-    let target_path = path.as_ref();
+    // 같은 폴더의 고유 임시 파일에 완전히 쓴 뒤 교체해, 저장 도중 실패해도 원본 WAV가 잘리지 않게 한다.
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut temp_name = target_path
         .file_name()
         .map(|n| n.to_os_string())
-        .unwrap_or_else(|| std::ffi::OsString::from("output.wav"));
-    temp_name.push(format!(".{}.tmp", std::process::id()));
+        .ok_or_else(|| anyhow!("유효하지 않은 출력 파일 이름입니다."))?;
+    temp_name.push(format!(".{}.{}.tmp", std::process::id(), seq));
     let temp_path = target_path.with_file_name(temp_name);
 
     let write_result = (|| -> Result<()> {
         let mut writer = WavWriter::create(&temp_path, spec)?;
-        let total_samples = buffer.num_samples();
 
         for i in 0..total_samples {
             for ch in 0..num_channels {
                 let s = buffer.channels[ch][i];
-                let clamped = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+                let finite = if s.is_finite() { s } else { 0.0 };
+                let clamped = finite.clamp(-1.0, 1.0);
                 match format {
                     WavFormat::Int16 => writer.write_sample((clamped * 32767.0) as i16)?,
                     WavFormat::Int24 => writer.write_sample((clamped * 8388607.0) as i32)?,
                     WavFormat::Int32 => writer.write_sample((clamped as f64 * 2147483647.0) as i32)?,
-                    WavFormat::Float32 => writer.write_sample(s)?,
+                    WavFormat::Float32 => writer.write_sample(finite)?,
                 }
             }
         }
@@ -291,16 +380,20 @@ mod tests {
     #[test]
     fn save_wav_guards_non_finite_and_cleans_temp() {
         let dir = std::env::temp_dir();
-        let path = dir.join(format!("audition_rs_nonfinite_{}.wav", std::process::id()));
+        let file_name = format!("audition_rs_nonfinite_{}.wav", std::process::id());
+        let path = dir.join(&file_name);
         let buf = AudioBuffer::new(44100, vec![vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5]]);
         save_wav(&path, &buf, WavFormat::Int16).unwrap();
 
-        let temp_path = path.with_file_name(format!(
-            "{}.{}.tmp",
-            path.file_name().unwrap().to_string_lossy(),
-            std::process::id()
-        ));
-        assert!(!temp_path.exists());
+        let tmp_prefix = format!("{}.", file_name);
+        let has_leftover_tmp = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(&tmp_prefix) && n.ends_with(".tmp")
+            });
+        assert!(!has_leftover_tmp);
 
         let (loaded, fmt) = load_audio_file(&path).unwrap();
         std::fs::remove_file(&path).ok();
@@ -309,5 +402,55 @@ mod tests {
         assert_eq!(loaded.channels[0][1], 0.0);
         assert_eq!(loaded.channels[0][2], 0.0);
         assert!((loaded.channels[0][3] - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn save_wav_float32_sanitizes_non_finite_and_keeps_headroom() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("audition_rs_f32_san_{}.wav", std::process::id()));
+        let buf = AudioBuffer::new(44100, vec![vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.25]]);
+        save_wav(&path, &buf, WavFormat::Float32).unwrap();
+
+        let (loaded, fmt) = load_audio_file(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(fmt, Some(WavFormat::Float32));
+        assert_eq!(loaded.channels[0][0], 0.0);
+        assert_eq!(loaded.channels[0][1], 0.0);
+        assert_eq!(loaded.channels[0][2], 0.0);
+        assert_eq!(loaded.channels[0][3], 1.25);
+    }
+
+    #[test]
+    fn validate_output_path_blocks_reserved_and_bad_names() {
+        for bad in [
+            "",
+            "CON",
+            "con.wav",
+            "PRN.wav",
+            "aux.1.wav",
+            "NUL.wav",
+            "CONIN$.wav",
+            "CONOUT$.wav",
+            "COM1.wav",
+            "LPT9.wav",
+            "trailing_dot.",
+            "trailing_space ",
+        ] {
+            assert!(validate_output_path(Path::new(bad)).is_err(), "expected error for {bad:?}");
+        }
+        assert!(validate_output_path(Path::new("control.wav")).is_ok());
+        assert!(validate_output_path(Path::new("my_song.wav")).is_ok());
+    }
+
+    #[test]
+    fn save_wav_rejects_zero_rate_and_jagged_channels() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("audition_rs_badbuf_{}.wav", std::process::id()));
+        let zero_rate = AudioBuffer::new(0, vec![vec![0.1; 16]]);
+        assert!(save_wav(&path, &zero_rate, WavFormat::Int16).is_err());
+
+        let jagged = AudioBuffer::new(44100, vec![vec![0.1; 16], vec![0.1; 8]]);
+        assert!(save_wav(&path, &jagged, WavFormat::Int16).is_err());
+        assert!(!path.exists());
     }
 }

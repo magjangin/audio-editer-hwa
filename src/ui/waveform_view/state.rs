@@ -45,6 +45,9 @@ impl BpmSettings {
     }
 
     pub fn snap_time(&self, time_sec: f64) -> f64 {
+        if !time_sec.is_finite() || !self.offset_ms.is_finite() {
+            return 0.0;
+        }
         let interval = self.tick_interval_sec();
         let offset = self.offset_ms / 1000.0;
         let relative = time_sec - offset;
@@ -53,6 +56,9 @@ impl BpmSettings {
     }
 
     pub fn prev_tick_time(&self, time_sec: f64) -> f64 {
+        if !time_sec.is_finite() || !self.offset_ms.is_finite() {
+            return 0.0;
+        }
         let interval = self.tick_interval_sec();
         let offset = self.offset_ms / 1000.0;
         let relative = time_sec - offset - 0.00005;
@@ -61,6 +67,9 @@ impl BpmSettings {
     }
 
     pub fn next_tick_time(&self, time_sec: f64) -> f64 {
+        if !time_sec.is_finite() || !self.offset_ms.is_finite() {
+            return 0.0;
+        }
         let interval = self.tick_interval_sec();
         let offset = self.offset_ms / 1000.0;
         let relative = time_sec - offset + 0.00005;
@@ -124,14 +133,17 @@ impl WaveformViewState {
 
     pub fn reset_view_to_fit(&mut self, duration: f32) {
         self.view_start_sec = 0.0;
-        self.view_end_sec = duration.max(0.1);
+        self.view_end_sec = if duration.is_finite() { duration.max(0.1) } else { 0.1 };
         self.vertical_zoom = 1.0;
     }
 
     pub fn zoom_at(&mut self, anchor_sec: f32, zoom_factor: f32, total_duration: f32) {
+        if !anchor_sec.is_finite() || !zoom_factor.is_finite() || zoom_factor <= 0.0 || !total_duration.is_finite() {
+            return;
+        }
         let max_dur = total_duration.max(0.1);
         let cur_span = self.view_end_sec - self.view_start_sec;
-        if cur_span <= 0.0 {
+        if !cur_span.is_finite() || cur_span <= 0.0 {
             return;
         }
 
@@ -155,8 +167,14 @@ impl WaveformViewState {
     }
 
     pub fn pan(&mut self, delta_sec: f32, total_duration: f32) {
+        if !delta_sec.is_finite() || !total_duration.is_finite() {
+            return;
+        }
         let max_dur = total_duration.max(0.1);
         let cur_span = self.view_end_sec - self.view_start_sec;
+        if !cur_span.is_finite() || cur_span <= 0.0 {
+            return;
+        }
         let mut new_start = self.view_start_sec + delta_sec;
         if new_start < 0.0 {
             new_start = 0.0;

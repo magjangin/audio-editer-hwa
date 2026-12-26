@@ -106,7 +106,7 @@ pub fn show_transport_bar(
 
 fn draw_meter_bar(painter: &egui::Painter, rect: Rect, linear_peak: f32) {
     // Convert to dB: 0.0 -> -inf, 1.0 -> 0dB
-    let db = if linear_peak > 0.00001 {
+    let db = if linear_peak.is_finite() && linear_peak > 0.00001 {
         20.0 * linear_peak.log10()
     } else {
         -60.0

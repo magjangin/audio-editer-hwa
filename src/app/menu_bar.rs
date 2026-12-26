@@ -51,7 +51,8 @@ impl AuditionApp {
         }
         ui.separator();
         if ui.button("❌ 종료 (Exit)").clicked() {
-            std::process::exit(0);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            ui.close_menu();
         }
     }
 

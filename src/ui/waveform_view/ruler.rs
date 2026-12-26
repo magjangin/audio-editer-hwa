@@ -24,7 +24,7 @@ impl<'a> WaveformView<'a> {
         painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, AuditionTheme::GRID_LINE));
 
         let view_span = self.state.view_span();
-        if view_span <= 0.0 || rect.width() <= 10.0 {
+        if !view_span.is_finite() || view_span <= 0.0 || rect.width() <= 10.0 {
             return;
         }
 
@@ -35,7 +35,7 @@ impl<'a> WaveformView<'a> {
             .iter()
             .copied()
             .find(|&c| c >= min_step_sec)
-            .unwrap_or(60.0);
+            .unwrap_or_else(|| CANDIDATE_STEPS.last().copied().unwrap_or(3600.0));
 
         let sub_divisions = if major_step >= 60.0 {
             4
@@ -106,24 +106,45 @@ impl<'a> WaveformView<'a> {
         let start_offset_sec = self.state.bpm_settings.offset_ms / 1000.0;
 
         let view_span = self.state.view_span() as f64;
-        if view_span <= 0.0 {
+        if !view_span.is_finite() || view_span <= 0.0 || !start_offset_sec.is_finite() || !tick_interval.is_finite() || tick_interval <= 0.0 || wave_rect.width() <= 0.0 {
             return;
         }
 
         let view_start = self.state.view_start_sec as f64;
         let view_end = self.state.view_end_sec as f64;
 
+        // 화면 폭 대비 선이 너무 촘촘해 프레임이 멈추는 것을 막는다 (2px 미만 간격은 생략).
+        let px_per_sec = wave_rect.width() as f64 / view_span;
+        let show_beats = tick_interval * px_per_sec >= 2.0;
+        let step_ticks: i64 = if show_beats { 1 } else { division as i64 };
+        if (tick_interval * step_ticks as f64) * px_per_sec < 2.0 {
+            return;
+        }
+
         // Determine range of visible ticks
         let first_tick_idx = ((view_start - start_offset_sec) / tick_interval).floor() as i64 - 1;
         let last_tick_idx = ((view_end - start_offset_sec) / tick_interval).ceil() as i64 + 1;
+        let first_aligned = if show_beats {
+            first_tick_idx
+        } else {
+            first_tick_idx.div_euclid(step_ticks) * step_ticks
+        };
 
         let measure_stroke = Stroke::new(1.8_f32, MEASURE_COLOR);
         let beat_stroke = Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(56, 189, 248, 160)); // #38BDF8 Sky
 
         let mut drawn_any = false;
+        let mut tick_idx = first_aligned;
+        let mut drawn_count = 0usize;
+        const MAX_GRID_LINES: usize = 2000;
 
-        for tick_idx in first_tick_idx..=last_tick_idx {
-            let t = start_offset_sec + tick_idx as f64 * tick_interval;
+        while tick_idx <= last_tick_idx && drawn_count < MAX_GRID_LINES {
+            let cur_tick = tick_idx;
+            let t = start_offset_sec + cur_tick as f64 * tick_interval;
+            let Some(next_tick) = tick_idx.checked_add(step_ticks) else {
+                break;
+            };
+            tick_idx = next_tick;
             if t < 0.0 || t > (total_duration as f64 + 2.0) {
                 continue;
             }
@@ -132,11 +153,12 @@ impl<'a> WaveformView<'a> {
             }
 
             drawn_any = true;
+            drawn_count += 1;
             let x = wave_rect.min.x + (((t - view_start) / view_span) as f32) * wave_rect.width();
-            let is_measure = (tick_idx % division as i64) == 0;
+            let is_measure = (cur_tick % division as i64) == 0;
 
             if is_measure {
-                let measure_num = tick_idx / division as i64;
+                let measure_num = cur_tick / division as i64;
                 // Full vertical measure line across ruler and waveforms
                 painter.line_segment([pos2(x, ruler_rect.min.y), pos2(x, wave_rect.max.y)], measure_stroke);
 

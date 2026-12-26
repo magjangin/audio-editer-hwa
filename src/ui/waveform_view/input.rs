@@ -87,7 +87,7 @@ impl<'a> WaveformView<'a> {
     /// Wheel = zoom at cursor, Shift+wheel / horizontal wheel = pan, Alt+wheel = vertical zoom.
     fn handle_wheel(&mut self, ui: &mut Ui, response: &Response, wave_rect: Rect, total_duration: f32) {
         let scroll_delta = ui.input(|i| i.smooth_scroll_delta);
-        if !(response.hovered() && (scroll_delta.y.abs() > 0.1 || scroll_delta.x.abs() > 0.1)) {
+        if wave_rect.width() <= 0.0 || !(response.hovered() && (scroll_delta.y.abs() > 0.1 || scroll_delta.x.abs() > 0.1)) {
             return;
         }
 
@@ -120,7 +120,7 @@ impl<'a> WaveformView<'a> {
             }
         }
 
-        if self.state.is_panning {
+        if self.state.is_panning && wave_rect.width() > 0.0 {
             let view_span = self.state.view_span();
             if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                 let dx = pos.x - self.state.pan_start_x;

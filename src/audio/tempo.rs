@@ -84,7 +84,8 @@ impl OnsetEnvelope {
         for b in 0..n_blocks {
             let (mut full, mut low) = (0.0f64, 0.0f64);
             for i in start + b * block..start + (b + 1) * block {
-                let x = buf.channels.iter().map(|ch| ch[i]).sum::<f32>() * inv_ch;
+                let raw = buf.channels.iter().map(|ch| ch[i]).sum::<f32>() * inv_ch;
+                let x = if raw.is_finite() { raw } else { 0.0 };
                 lp += lp_a * (x - lp);
                 full += (x * x) as f64;
                 low += (lp * lp) as f64;
@@ -136,6 +137,9 @@ impl OnsetEnvelope {
             .collect();
         let hop = self.block_sec * COARSE_POOL as f64;
         let bpm0 = autocorr_tempo(&coarse, hop, min_bpm, max_bpm)?;
+        if !bpm0.is_finite() || bpm0 <= 0.0 {
+            return None;
+        }
 
         // Refine around the autocorrelation estimate.
         let mut best = (bpm0, f64::MIN);
@@ -149,7 +153,7 @@ impl OnsetEnvelope {
         }
 
         // Octave (see module docs): nearest to the tap hint, else into the preferred range.
-        let raw_bpm = match octave_hint.filter(|h| *h > 0.0) {
+        let raw_bpm = match octave_hint.filter(|h| h.is_finite() && *h > 0.0) {
             Some(hint) => best.0 * 2f64.powi((hint / best.0).log2().round() as i32),
             None => {
                 let mut b = best.0;
@@ -252,6 +256,9 @@ fn median(mut v: Vec<f32>) -> f32 {
 
 /// Autocorrelation tempo (BPM) of an onset envelope sampled every `hop` seconds.
 fn autocorr_tempo(env: &[f32], hop: f64, min_bpm: f64, max_bpm: f64) -> Option<f64> {
+    if !hop.is_finite() || hop <= 0.0 || !min_bpm.is_finite() || !max_bpm.is_finite() || min_bpm <= 0.0 || max_bpm <= min_bpm {
+        return None;
+    }
     // Remove the local mean (~1s) so loud sections do not dominate.
     let half = ((0.5 / hop) as usize).max(1);
     let mut prefix = vec![0.0f64; env.len() + 1];
@@ -357,7 +364,7 @@ impl TapTempo {
             den += di * di;
         }
         let interval = num / den;
-        (interval > 0.0).then(|| 60.0 / interval)
+        (den > 0.0 && interval.is_finite() && interval > 0.0).then(|| 60.0 / interval)
     }
 }
 
@@ -487,6 +494,19 @@ mod tests {
         assert_eq!(env.offset_for(-120.0), 0.0);
         assert_eq!(env.offset_for(f64::NAN), 0.0);
         assert_eq!(env.offset_for(f64::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn estimate_guards_invalid_bounds_and_non_finite_samples() {
+        let mut buf = click_track(120.0, 0.0, 5.0, 44100);
+        buf.channels[0][100] = f32::NAN;
+        buf.channels[0][200] = f32::INFINITY;
+        let env = OnsetEnvelope::analyze(&buf, 0..buf.num_samples()).unwrap();
+        assert!(env.estimate(0.0, 200.0, None).is_none());
+        assert!(env.estimate(200.0, 100.0, None).is_none());
+        assert!(env.estimate(f64::NAN, 200.0, None).is_none());
+        let est = env.estimate(DEFAULT_MIN_BPM, DEFAULT_MAX_BPM, Some(f64::INFINITY));
+        assert!(est.is_some());
     }
 
     #[test]

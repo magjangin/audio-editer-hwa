@@ -98,10 +98,15 @@ impl PlaybackController {
             Some(d) => d.as_secs_f64(),
             None => -clock.plays_at.duration_since(now).as_secs_f64(),
         };
-        let mut heard = clock.start_sample + elapsed * clock.src_rate as f64;
-        if clock.fresh {
-            heard = heard.max(clock.start_sample);
+        let heard = clock.start_sample + elapsed * clock.src_rate as f64;
+        if !heard.is_finite() {
+            return cur;
         }
+        let heard = if clock.fresh {
+            heard.max(clock.start_sample)
+        } else {
+            heard
+        };
         let heard = heard.max(0.0) as usize;
 
         match clock.wrap {
@@ -134,6 +139,9 @@ impl PlaybackController {
     }
 
     pub fn set_volume(&self, vol: f32) {
+        if !vol.is_finite() {
+            return;
+        }
         self.master_volume.store(vol.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
     }
 
@@ -181,32 +189,40 @@ impl AudioPlaybackEngine {
                 err_fn,
                 None,
             )?,
-            SampleFormat::I16 => device.build_output_stream(
-                &supported_config.config(),
-                move |data: &mut [i16], info: &cpal::OutputCallbackInfo| {
-                    let latency = output_latency(info);
-                    let mut temp = vec![0.0f32; data.len()];
-                    write_audio_data(&mut temp, channels as usize, sample_rate, latency, &ctrl_clone, &mut state);
-                    for (out, &sample) in data.iter_mut().zip(temp.iter()) {
-                        *out = (sample * 32767.0) as i16;
-                    }
-                },
-                err_fn,
-                None,
-            )?,
-            SampleFormat::U16 => device.build_output_stream(
-                &supported_config.config(),
-                move |data: &mut [u16], info: &cpal::OutputCallbackInfo| {
-                    let latency = output_latency(info);
-                    let mut temp = vec![0.0f32; data.len()];
-                    write_audio_data(&mut temp, channels as usize, sample_rate, latency, &ctrl_clone, &mut state);
-                    for (out, &sample) in data.iter_mut().zip(temp.iter()) {
-                        *out = ((sample * 0.5 + 0.5) * 65535.0) as u16;
-                    }
-                },
-                err_fn,
-                None,
-            )?,
+            SampleFormat::I16 => {
+                let mut temp = Vec::new();
+                device.build_output_stream(
+                    &supported_config.config(),
+                    move |data: &mut [i16], info: &cpal::OutputCallbackInfo| {
+                        let latency = output_latency(info);
+                        temp.resize(data.len(), 0.0f32);
+                        write_audio_data(&mut temp, channels as usize, sample_rate, latency, &ctrl_clone, &mut state);
+                        for (out, &sample) in data.iter_mut().zip(temp.iter()) {
+                            let s = if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
+                            *out = (s * 32767.0) as i16;
+                        }
+                    },
+                    err_fn,
+                    None,
+                )?
+            }
+            SampleFormat::U16 => {
+                let mut temp = Vec::new();
+                device.build_output_stream(
+                    &supported_config.config(),
+                    move |data: &mut [u16], info: &cpal::OutputCallbackInfo| {
+                        let latency = output_latency(info);
+                        temp.resize(data.len(), 0.0f32);
+                        write_audio_data(&mut temp, channels as usize, sample_rate, latency, &ctrl_clone, &mut state);
+                        for (out, &sample) in data.iter_mut().zip(temp.iter()) {
+                            let s = if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
+                            *out = ((s * 0.5 + 0.5) * 65535.0) as u16;
+                        }
+                    },
+                    err_fn,
+                    None,
+                )?
+            }
             _ => return Err(anyhow::anyhow!("Unsupported sample format")),
         };
 
@@ -280,6 +296,10 @@ fn write_audio_data(
 
     // Source samples to advance per device frame (e.g. 44100 / 48000 = 0.91875).
     let step = src_rate as f64 / device_sample_rate as f64;
+    if !step.is_finite() || step <= 0.0 {
+        output.fill(0.0);
+        return;
+    }
     let start_pos = ctrl.current_sample.load(Ordering::Relaxed);
     let fresh = start_pos != state.last_pos || !state.was_playing;
     if fresh {
@@ -347,8 +367,12 @@ fn write_audio_data(
         // Advance the fractional read position (resampling)
         frac += step;
         let whole = frac.floor();
-        pos += whole as usize;
-        frac -= whole;
+        if whole.is_finite() && whole >= 0.0 {
+            pos = pos.saturating_add(whole as usize);
+            frac -= whole;
+        } else {
+            frac = 0.0;
+        }
     }
 
     // Keep a seek the UI made while this callback was running.

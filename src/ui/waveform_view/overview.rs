@@ -18,7 +18,7 @@ impl<'a> WaveformView<'a> {
         painter.rect_filled(rect, 2.0, AuditionTheme::OVERVIEW_BG);
         painter.rect_stroke(rect, 2.0, Stroke::new(1.0_f32, AuditionTheme::GRID_LINE));
 
-        if total_samples == 0 || total_duration <= 0.0 {
+        if total_samples == 0 || total_duration <= 0.0 || rect.width() <= 0.0 {
             return;
         }
 
@@ -29,8 +29,10 @@ impl<'a> WaveformView<'a> {
 
         for (i, p) in ch0_peaks.iter().enumerate() {
             let x = rect.min.x + i as f32;
-            let y_top = center_y - p.max * half_h;
-            let y_bot = center_y - p.min * half_h;
+            let p_max = if p.max.is_finite() { p.max } else { 0.0 };
+            let p_min = if p.min.is_finite() { p.min } else { 0.0 };
+            let y_top = center_y - p_max * half_h;
+            let y_bot = center_y - p_min * half_h;
             painter.line_segment(
                 [pos2(x, y_top), pos2(x, y_bot)],
                 Stroke::new(1.0_f32, AuditionTheme::OVERVIEW_WAVE),

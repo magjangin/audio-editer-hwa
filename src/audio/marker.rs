@@ -35,6 +35,6 @@ impl Marker {
     }
 
     pub fn end_sample(&self) -> usize {
-        self.start_sample + self.duration_samples
+        self.start_sample.saturating_add(self.duration_samples)
     }
 }

@@ -124,7 +124,7 @@ impl AuditionApp {
             shift_markers_after(&mut self.markers, pos, clip_len);
 
             self.waveform_state.reset_view_to_fit(duration);
-            self.controller.seek(pos + clip_len);
+            self.controller.seek(pos.saturating_add(clip_len));
             self.status_message = "클립보드 내용을 붙여넣었습니다.".to_string();
         }
     }
@@ -133,10 +133,11 @@ impl AuditionApp {
         if !duration_sec.is_finite() || duration_sec <= 0.0 {
             return;
         }
+        let clamped_sec = duration_sec.min(600.0);
         self.push_undo();
         let pos = self.current_sample();
         if let Ok(mut guard) = self.controller.buffer.write() {
-            let sample_count = (duration_sec * guard.sample_rate as f32).round() as usize;
+            let sample_count = (clamped_sec as f64 * guard.sample_rate as f64).round() as usize;
             guard.insert_silence(pos, sample_count);
             let total_dur = guard.duration_seconds();
             drop(guard);
@@ -145,7 +146,7 @@ impl AuditionApp {
             shift_markers_after(&mut self.markers, pos, sample_count);
 
             self.waveform_state.reset_view_to_fit(total_dur);
-            self.status_message = format!("{:.2}초 길이의 묵음을 삽입했습니다.", duration_sec);
+            self.status_message = format!("{:.2}초 길이의 묵음을 삽입했습니다.", clamped_sec);
         }
     }
 
@@ -165,6 +166,9 @@ impl AuditionApp {
     }
 
     pub(super) fn apply_gain(&mut self, factor: f32) {
+        if !factor.is_finite() {
+            return;
+        }
         self.apply_dsp(format!("볼륨 게인 적용 완료: {:.2}x", factor), |buf, range| {
             buf.apply_gain_range(range, factor)
         });
@@ -192,7 +196,7 @@ impl AuditionApp {
 fn shift_markers_after(markers: &mut [Marker], pos: usize, len: usize) {
     for m in markers {
         if m.start_sample >= pos {
-            m.start_sample += len;
+            m.start_sample = m.start_sample.saturating_add(len);
         }
     }
 }

@@ -140,6 +140,9 @@ struct ChannelGeometry {
 impl ChannelGeometry {
     /// Maps a sample amplitude to a y coordinate, clamped to the channel lane.
     fn amp_to_y(&self, amp: f32) -> f32 {
+        if !amp.is_finite() {
+            return self.center_y;
+        }
         let lim = self.rect.height() * 0.5;
         self.center_y - (amp * self.half_h).clamp(-lim, lim)
     }
@@ -154,6 +157,9 @@ fn draw_oscilloscope(
     view_end_sample: usize,
     samples_per_pixel: f32,
 ) {
+    if !samples_per_pixel.is_finite() || samples_per_pixel <= 0.0 {
+        return;
+    }
     let wave_line_stroke = Stroke::new(1.2_f32, WAVE_LINE_COLOR);
     let step = if samples_per_pixel < 1.0 { 1 } else { (samples_per_pixel * 0.5).max(1.0) as usize };
 
