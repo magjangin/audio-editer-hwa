@@ -13,8 +13,9 @@ use symphonia::core::probe::Hint;
 
 use super::buffer::AudioBuffer;
 
-/// 디코딩 시 과도한 메모리 할당(OOM)을 막기 위한 총 샘플 수 상한 (f32 기준 약 2 GiB).
-const MAX_TOTAL_SAMPLES: usize = 512 * 1024 * 1024;
+/// 디코딩 시 과도한 메모리 할당(OOM)을 막기 위한 총 샘플 수 상한 (f32 기준 8 GiB, 48kHz 스테레오 약 6.2시간).
+/// 512Mi 샘플이면 48kHz 스테레오 93분에서 막혀 긴 믹스를 열지 못한다.
+const MAX_TOTAL_SAMPLES: usize = 2 * 1024 * 1024 * 1024;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
