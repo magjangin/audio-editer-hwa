@@ -148,7 +148,7 @@ impl AudioBuffer {
                 }
 
                 let b_start_idx = bucket_start / b_size;
-                let b_end_idx = (bucket_end + b_size - 1) / b_size;
+                let b_end_idx = bucket_end.div_ceil(b_size);
                 let b_end_idx = b_end_idx.min(ch_peaks.len());
 
                 let mut min = 0.0f32;
@@ -265,7 +265,7 @@ impl AudioBuffer {
         }
         let pos = position.min(self.num_samples());
         for ch in &mut self.channels {
-            ch.splice(pos..pos, std::iter::repeat(0.0f32).take(count_samples));
+            ch.splice(pos..pos, std::iter::repeat_n(0.0f32, count_samples));
         }
         self.rebuild_mipmaps();
     }

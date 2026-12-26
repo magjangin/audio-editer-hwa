@@ -23,13 +23,13 @@ impl<'a> WaveformView<'a> {
             }
 
             if let Some(sel) = &self.state.selection {
-                if sel.end > sel.start {
-                    if ui.button("🔍 선택 영역 확대").on_hover_text("선택한 구간에 맞추어 확대합니다").clicked() {
-                        let s_t = self.buffer.sample_to_time(sel.start);
-                        let e_t = self.buffer.sample_to_time(sel.end);
-                        self.state.view_start_sec = s_t.max(0.0);
-                        self.state.view_end_sec = e_t.min(total_duration);
-                    }
+                if sel.end > sel.start
+                    && ui.button("🔍 선택 영역 확대").on_hover_text("선택한 구간에 맞추어 확대합니다").clicked()
+                {
+                    let s_t = self.buffer.sample_to_time(sel.start);
+                    let e_t = self.buffer.sample_to_time(sel.end);
+                    self.state.view_start_sec = s_t.max(0.0);
+                    self.state.view_end_sec = e_t.min(total_duration);
                 }
             }
 
