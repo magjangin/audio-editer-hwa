@@ -204,6 +204,8 @@ pub fn save_wav<P: AsRef<Path>>(path: P, buffer: &AudioBuffer, format: WavFormat
         return Err(anyhow!("Cannot save empty audio buffer"));
     }
 
+    let channels_u16 = u16::try_from(num_channels)
+        .map_err(|_| anyhow!("Too many audio channels for WAV: {}", num_channels))?;
     let (bits_per_sample, sample_format) = match format {
         WavFormat::Int16 => (16, hound::SampleFormat::Int),
         WavFormat::Int24 => (24, hound::SampleFormat::Int),
@@ -211,29 +213,47 @@ pub fn save_wav<P: AsRef<Path>>(path: P, buffer: &AudioBuffer, format: WavFormat
         WavFormat::Float32 => (32, hound::SampleFormat::Float),
     };
     let spec = WavSpec {
-        channels: num_channels as u16,
+        channels: channels_u16,
         sample_rate: buffer.sample_rate,
         bits_per_sample,
         sample_format,
     };
 
-    let mut writer = WavWriter::create(path, spec)?;
-    let total_samples = buffer.num_samples();
+    // 같은 폴더의 임시 파일에 완전히 쓴 뒤 교체해, 저장 도중 실패해도 원본 WAV가 잘리지 않게 한다.
+    let target_path = path.as_ref();
+    let mut temp_name = target_path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| std::ffi::OsString::from("output.wav"));
+    temp_name.push(format!(".{}.tmp", std::process::id()));
+    let temp_path = target_path.with_file_name(temp_name);
 
-    for i in 0..total_samples {
-        for ch in 0..num_channels {
-            let s = buffer.channels[ch][i];
-            match format {
-                WavFormat::Int16 => writer.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16)?,
-                WavFormat::Int24 => writer.write_sample((s.clamp(-1.0, 1.0) * 8388607.0) as i32)?,
-                WavFormat::Int32 => writer.write_sample((s.clamp(-1.0, 1.0) as f64 * 2147483647.0) as i32)?,
-                WavFormat::Float32 => writer.write_sample(s)?,
+    let write_result = (|| -> Result<()> {
+        let mut writer = WavWriter::create(&temp_path, spec)?;
+        let total_samples = buffer.num_samples();
+
+        for i in 0..total_samples {
+            for ch in 0..num_channels {
+                let s = buffer.channels[ch][i];
+                let clamped = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+                match format {
+                    WavFormat::Int16 => writer.write_sample((clamped * 32767.0) as i16)?,
+                    WavFormat::Int24 => writer.write_sample((clamped * 8388607.0) as i32)?,
+                    WavFormat::Int32 => writer.write_sample((clamped as f64 * 2147483647.0) as i32)?,
+                    WavFormat::Float32 => writer.write_sample(s)?,
+                }
             }
         }
-    }
 
-    writer.finalize()?;
-    Ok(())
+        writer.finalize()?;
+        std::fs::rename(&temp_path, target_path)?;
+        Ok(())
+    })();
+
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    write_result
 }
 
 #[cfg(test)]
@@ -266,5 +286,28 @@ mod tests {
                 .fold(0.0f32, f32::max);
             assert!(max_err <= tol, "{:?}: max error {}", format, max_err);
         }
+    }
+
+    #[test]
+    fn save_wav_guards_non_finite_and_cleans_temp() {
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("audition_rs_nonfinite_{}.wav", std::process::id()));
+        let buf = AudioBuffer::new(44100, vec![vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5]]);
+        save_wav(&path, &buf, WavFormat::Int16).unwrap();
+
+        let temp_path = path.with_file_name(format!(
+            "{}.{}.tmp",
+            path.file_name().unwrap().to_string_lossy(),
+            std::process::id()
+        ));
+        assert!(!temp_path.exists());
+
+        let (loaded, fmt) = load_audio_file(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        assert_eq!(fmt, Some(WavFormat::Int16));
+        assert_eq!(loaded.channels[0][0], 0.0);
+        assert_eq!(loaded.channels[0][1], 0.0);
+        assert_eq!(loaded.channels[0][2], 0.0);
+        assert!((loaded.channels[0][3] - 0.5).abs() < 0.001);
     }
 }

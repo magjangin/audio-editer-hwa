@@ -1,4 +1,4 @@
-# Audition-RS (`audition_rs` v0.1.0)
+# Audition-RS (`audition_rs` v0.1.1)
 
 Adobe Audition 파형 편집기를 순수 Rust로 구현한 오디오 에디터.
 - **스택:** Rust (Edition 2021), `eframe` / `egui 0.29` (`wgpu`), `cpal 0.15`, `hound 3.5`, `symphonia 0.5` (gapless), `rfd 0.15`, Windows 맑은 고딕(`malgun.ttf`) 한국어 UI.

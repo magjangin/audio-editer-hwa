@@ -271,6 +271,9 @@ impl AudioBuffer {
     }
 
     pub fn apply_gain_range(&mut self, range: Range<usize>, gain_linear: f32) {
+        if !gain_linear.is_finite() {
+            return;
+        }
         let total = self.num_samples();
         let start = range.start.min(total);
         let end = range.end.min(total);

@@ -40,13 +40,13 @@ impl AuditionTheme {
             );
             fonts
                 .families
-                .get_mut(&egui::FontFamily::Proportional)
-                .unwrap()
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
                 .insert(0, "malgun".to_owned());
             fonts
                 .families
-                .get_mut(&egui::FontFamily::Monospace)
-                .unwrap()
+                .entry(egui::FontFamily::Monospace)
+                .or_default()
                 .push("malgun".to_owned());
             ctx.set_fonts(fonts);
         }
