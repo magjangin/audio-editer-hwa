@@ -51,6 +51,9 @@ impl AuditionApp {
     // ---- Clipboard edits ----
 
     pub(super) fn apply_delete(&mut self) {
+        if self.is_io_busy() {
+            return;
+        }
         let Some(sel) = self.non_empty_selection() else {
             return;
         };
@@ -92,6 +95,9 @@ impl AuditionApp {
     }
 
     pub(super) fn apply_cut(&mut self) {
+        if self.is_io_busy() {
+            return;
+        }
         let Some(sel) = self.non_empty_selection() else {
             return;
         };
@@ -109,6 +115,9 @@ impl AuditionApp {
     }
 
     pub(super) fn apply_paste(&mut self) {
+        if self.is_io_busy() {
+            return;
+        }
         let Some(clip) = self.clipboard.clone() else {
             return;
         };
@@ -130,6 +139,9 @@ impl AuditionApp {
     }
 
     pub(super) fn apply_insert_silence(&mut self, duration_sec: f32) {
+        if self.is_io_busy() {
+            return;
+        }
         if !duration_sec.is_finite() || duration_sec <= 0.0 {
             return;
         }
@@ -155,6 +167,9 @@ impl AuditionApp {
     /// Pushes an undo snapshot and runs `op` on the selection (or the whole buffer).
     /// `status` is shown only if the buffer lock succeeded.
     fn apply_dsp(&mut self, status: String, op: impl FnOnce(&mut AudioBuffer, Range<usize>)) {
+        if self.is_io_busy() {
+            return;
+        }
         let sel = self.waveform_state.selection.clone();
         self.push_undo();
         if let Ok(mut guard) = self.controller.buffer.write() {

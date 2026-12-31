@@ -23,7 +23,7 @@ impl<'a> WaveformView<'a> {
         }
 
         let width_px = rect.width() as usize;
-        let ch0_peaks = self.buffer.get_peaks(0, 0, total_samples, width_px);
+        let ch0_peaks = self.state.peak_cache.overview_peaks(self.buffer, width_px);
         let center_y = rect.center().y;
         let half_h = (rect.height() - 6.0) * 0.5;
 

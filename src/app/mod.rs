@@ -17,6 +17,7 @@ mod shortcuts;
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 
 use crate::audio::buffer::AudioBuffer;
 use crate::audio::io::WavFormat;
@@ -24,6 +25,18 @@ use crate::audio::marker::Marker;
 use crate::audio::playback::{AudioPlaybackEngine, PlaybackController};
 use crate::ui::theme::AuditionTheme;
 use crate::ui::waveform_view::WaveformViewState;
+
+pub(super) enum PendingIo {
+    Open {
+        path: PathBuf,
+        rx: Receiver<Result<(AudioBuffer, Option<WavFormat>), String>>,
+    },
+    Save {
+        path: PathBuf,
+        format: WavFormat,
+        rx: Receiver<Result<(), String>>,
+    },
+}
 
 pub struct AuditionApp {
     _playback_engine: Option<AudioPlaybackEngine>,
@@ -40,6 +53,7 @@ pub struct AuditionApp {
     current_filepath: Option<PathBuf>,
     /// Format of `current_filepath` when it is a WAV (None = not a WAV / unsaved), see `file_ops`.
     current_wav_format: Option<WavFormat>,
+    pending_io: Option<PendingIo>,
     status_message: String,
 }
 
@@ -82,6 +96,7 @@ impl AuditionApp {
             clipboard: None,
             current_filepath: None,
             current_wav_format: None,
+            pending_io: None,
             status_message: "준비 완료. 전자 신스 데모 트랙이 로드되었습니다.".to_string(),
         };
 
@@ -89,7 +104,7 @@ impl AuditionApp {
         if let Some(arg) = std::env::args_os().nth(1) {
             let path = PathBuf::from(arg);
             if path.is_file() {
-                app.open_path(path);
+                app.open_path_sync(path);
             }
         }
 
@@ -104,6 +119,8 @@ impl AuditionApp {
 
 impl eframe::App for AuditionApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_pending_io(ctx);
+
         // Redraw continuously when playing for smooth 60fps playhead & VU meters
         if self.controller.is_playing.load(Ordering::Relaxed) {
             ctx.request_repaint();

@@ -8,7 +8,7 @@ use crate::ui::theme::AuditionTheme;
 const WAVE_LINE_COLOR: Color32 = Color32::from_rgb(60, 240, 150);
 
 impl<'a> WaveformView<'a> {
-    pub(super) fn draw_waveforms(&self, painter: &Painter, rect: Rect, total_samples: usize) {
+    pub(super) fn draw_waveforms(&mut self, painter: &Painter, rect: Rect, total_samples: usize) {
         painter.rect_filled(rect, 0.0, AuditionTheme::BG_WAVEFORM);
         painter.rect_stroke(rect, 0.0, Stroke::new(1.0_f32, AuditionTheme::GRID_LINE));
 
@@ -72,13 +72,19 @@ impl<'a> WaveformView<'a> {
                 let samples_per_pixel = visible_samples as f32 / rect.width();
                 draw_oscilloscope(painter, &geo, ch_data, view_start_sample, view_end_sample, samples_per_pixel);
             } else {
-                let peaks = self.buffer.get_peaks(ch, view_start_sample, view_end_sample, width_px);
+                let peaks = self.state.peak_cache.channel_peaks(
+                    self.buffer,
+                    ch,
+                    view_start_sample,
+                    view_end_sample,
+                    width_px,
+                );
                 if visible_samples <= width_px * 80 {
                     // Mode 2: Medium Zoom - Fast Oscilloscope Min-Max Peak Trace
-                    draw_peak_trace(painter, &geo, rect.min.x, &peaks);
+                    draw_peak_trace(painter, &geo, rect.min.x, peaks);
                 } else {
                     // Mode 3: Overview Zoom - Envelope Outline + Soft Translucent Fill
-                    draw_envelope(painter, &geo, rect.min.x, &peaks);
+                    draw_envelope(painter, &geo, rect.min.x, peaks);
                 }
             }
         }

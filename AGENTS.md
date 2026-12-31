@@ -1,5 +1,7 @@
 # Audition-RS (`audition_rs` v0.1.3)
 
+> 최종 갱신일 2026-12-31. 파형 피크 캐싱·비동기 파일 열기/저장 및 `publish/` 배포 설정을 반영했다.
+
 Adobe Audition 파형 편집기를 순수 Rust로 구현한 오디오 에디터.
 - **스택:** Rust (Edition 2021), `eframe` / `egui 0.29` (`wgpu`), `cpal 0.15`, `hound 3.5`, `symphonia 0.5` (gapless), `rfd 0.15`, Windows 맑은 고딕(`malgun.ttf`) 한국어 UI.
 
@@ -10,6 +12,11 @@ Adobe Audition 파형 편집기를 순수 Rust로 구현한 오디오 에디터.
 4. **MP3/OGG Gapless 디코딩 (`io.rs`):** Symphonia `FormatOptions { enable_gapless: true }`를 유지한다(비활성 시 LAME 192k 기준 +1105샘플 ≈ +25.06ms 밀림).
    - 여는 파일의 크기 상한 `MAX_TOTAL_SAMPLES`는 2Gi 샘플(48kHz 스테레오 약 6.2시간)이다. 512Mi이던 때는 93분을 넘는 녹음을 못 열었다(2026-12-26).
 5. **입력 충돌 및 배속 분업 (`shortcuts.rs`, `tempo.rs`):** `ctx.wants_keyboard_input()`일 때는 `Ctrl+Shift+S` → `Ctrl+S` → `Ctrl+O` 순으로만 처리(`consume_key`는 Shift를 무시하므로 `Ctrl+Shift+S` 선검사 필수). BPM 자동 추정은 소리만으로 배속을 정하지 않으며, 탭 템포(4회+) 우선 또는 `105~210 BPM` 접기 원칙을 유지한다.
+
+## 2026-12-31 감사·최적화 요약
+- **파형 피크 캐싱 (`buffer.rs`, `state.rs`, `waveform.rs`, `overview.rs`):** `AudioBuffer::revision`(`AtomicU64`)과 `WaveformViewState::peak_cache`를 도입해 재생·스크러빙·마커 이동·수직 줌 등 뷰포트/버퍼가 그대로인 프레임에서 채널/오버뷰 min·max·rms 피크 재계산 및 힙 할당을 제거했다. `fill_peaks_into`는 `f64` 버킷 인덱스를 사용해 1,600만 샘플 이상 대용량 파일의 정밀도 손실도 방지한다.
+- **비동기 파일 열기/저장 및 중복 작업 방지 (`app/mod.rs`, `app/file_ops.rs`, `app/edit_ops.rs`, `app/history.rs`):** 사용자 열기(다이얼로그·드래그&드롭)와 저장을 백그라운드 스레드(`PendingIo`)로 이동해 UI 응답성을 유지하고(`argv[1]` 초기 로드는 동기 유지), 저장 시 `Arc<RwLock<AudioBuffer>>` 읽기 잠금을 공유해 대용량 파일 메모리 중복 복제를 피했다. 작업 중 중복 열기/저장·파괴적 편집/실행 취소를 차단하고 `Drop`에서 진행 중인 저장 완료를 대기한다.
+- **배포 경로:** `.gitignore`에 `publish/`를 추가하고 릴리즈 빌드 산출물을 `publish\audition_rs.exe`로 복사 갱신한다.
 
 ## 빌드, 테스트 및 시스템 등록 명령
 ```powershell

@@ -1,6 +1,53 @@
 use std::ops::Range;
 
+use crate::audio::buffer::{AudioBuffer, PeakSample};
 use crate::audio::tempo::{OnsetEnvelope, TapTempo, TempoEstimate};
+
+/// 동일 버퍼·뷰포트·폭에서 반복 렌더링되는 프레임(재생·스크러빙·마커 이동)의 피크 재계산을 생략한다.
+#[derive(Default)]
+pub struct PeakCache {
+    overview_key: Option<(u64, usize)>,
+    overview_peaks: Vec<PeakSample>,
+    channel_keys: Vec<Option<(u64, usize, usize, usize)>>,
+    channel_peaks: Vec<Vec<PeakSample>>,
+}
+
+impl PeakCache {
+    pub fn overview_peaks(&mut self, buf: &AudioBuffer, width_px: usize) -> &[PeakSample] {
+        let key = (buf.revision, width_px);
+        if self.overview_key != Some(key) {
+            buf.fill_peaks_into(0, 0, buf.num_samples(), width_px, &mut self.overview_peaks);
+            self.overview_key = Some(key);
+        }
+        &self.overview_peaks
+    }
+
+    pub fn channel_peaks(
+        &mut self,
+        buf: &AudioBuffer,
+        channel: usize,
+        start_sample: usize,
+        end_sample: usize,
+        width_px: usize,
+    ) -> &[PeakSample] {
+        if self.channel_keys.len() <= channel {
+            self.channel_keys.resize(channel + 1, None);
+            self.channel_peaks.resize_with(channel + 1, Vec::new);
+        }
+        let key = (buf.revision, start_sample, end_sample, width_px);
+        if self.channel_keys[channel] != Some(key) {
+            buf.fill_peaks_into(
+                channel,
+                start_sample,
+                end_sample,
+                width_px,
+                &mut self.channel_peaks[channel],
+            );
+            self.channel_keys[channel] = Some(key);
+        }
+        &self.channel_peaks[channel]
+    }
+}
 
 /// BPM auto-estimation result and tap tempo state (BPM controls bar, second row).
 #[derive(Default)]
@@ -100,6 +147,7 @@ pub struct WaveformViewState {
     pub pan_start_view_start: f32,
     pub bpm_settings: BpmSettings,
     pub tempo: TempoToolState,
+    pub peak_cache: PeakCache,
 }
 
 impl WaveformViewState {
@@ -118,6 +166,7 @@ impl WaveformViewState {
             pan_start_view_start: 0.0,
             bpm_settings: BpmSettings::default(),
             tempo: TempoToolState::default(),
+            peak_cache: PeakCache::default(),
         }
     }
 

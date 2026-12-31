@@ -1,4 +1,11 @@
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static BUFFER_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    BUFFER_REVISION.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Clone, Debug)]
 pub struct PeakSample {
@@ -20,6 +27,8 @@ pub struct AudioBuffer {
     /// channels[channel_index][sample_index] in range -1.0 ..= 1.0
     pub channels: Vec<Vec<f32>>,
     pub mipmaps: Vec<MipmapLevel>,
+    /// 버퍼 내용이 바뀔 때마다 고유하게 증가하는 개정 번호 (파형 피크 캐시 무효화용).
+    pub revision: u64,
 }
 
 impl AudioBuffer {
@@ -30,6 +39,7 @@ impl AudioBuffer {
             sample_rate,
             channels,
             mipmaps: Vec::new(),
+            revision: next_revision(),
         };
         buffer.rebuild_mipmaps();
         buffer
@@ -41,6 +51,7 @@ impl AudioBuffer {
             sample_rate,
             channels,
             mipmaps: Vec::new(),
+            revision: next_revision(),
         }
     }
 
@@ -78,6 +89,7 @@ impl AudioBuffer {
     }
 
     pub fn rebuild_mipmaps(&mut self) {
+        self.revision = next_revision();
         self.mipmaps.clear();
         let num_ch = self.num_channels();
         if num_ch == 0 || self.num_samples() == 0 {
@@ -153,6 +165,7 @@ impl AudioBuffer {
 
     /// Query min/max/rms peaks across a range of samples for a given pixel width.
     /// Chooses the optimal mipmap level to achieve O(pixel_width) drawing speed.
+    #[cfg(test)]
     pub fn get_peaks(
         &self,
         channel: usize,
@@ -160,23 +173,39 @@ impl AudioBuffer {
         end_sample: usize,
         target_buckets: usize,
     ) -> Vec<PeakSample> {
+        let mut out = Vec::new();
+        self.fill_peaks_into(channel, start_sample, end_sample, target_buckets, &mut out);
+        out
+    }
+
+    /// Reuses `out`'s heap capacity to avoid per-frame allocations when querying peaks.
+    /// Uses `f64` bucket indexing so files larger than 16M samples keep exact alignment.
+    pub fn fill_peaks_into(
+        &self,
+        channel: usize,
+        start_sample: usize,
+        end_sample: usize,
+        target_buckets: usize,
+        out: &mut Vec<PeakSample>,
+    ) {
+        out.clear();
         let ch_data = match self.channels.get(channel) {
             Some(c) => c,
-            None => return Vec::new(),
+            None => return,
         };
 
         if target_buckets == 0 || start_sample >= end_sample || start_sample >= ch_data.len() {
-            return Vec::new();
+            return;
         }
         let end_sample = end_sample.min(ch_data.len());
         let span = end_sample - start_sample;
-        let samples_per_bucket = span as f32 / target_buckets as f32;
+        let samples_per_bucket = span as f64 / target_buckets as f64;
 
-        let mut result = Vec::with_capacity(target_buckets);
+        out.reserve(target_buckets);
 
         // Find appropriate mipmap level if sample density is high
         let best_level = self.mipmaps.iter().rev().find(|m| {
-            (m.block_size as f32) <= samples_per_bucket * 0.75
+            (m.block_size as f64) <= samples_per_bucket * 0.75
                 && m.peaks.get(channel).is_some_and(|p| !p.is_empty())
         });
 
@@ -184,8 +213,8 @@ impl AudioBuffer {
             let ch_peaks = &level.peaks[channel];
             let b_size = level.block_size;
             for i in 0..target_buckets {
-                let bucket_start = start_sample + ((i as f32 * samples_per_bucket) as usize);
-                let bucket_end = (start_sample + (((i + 1) as f32 * samples_per_bucket) as usize)).min(end_sample);
+                let bucket_start = start_sample + ((i as f64 * samples_per_bucket) as usize);
+                let bucket_end = (start_sample + (((i + 1) as f64 * samples_per_bucket) as usize)).min(end_sample);
                 if bucket_start >= bucket_end {
                     continue;
                 }
@@ -209,13 +238,13 @@ impl AudioBuffer {
                 }
 
                 let rms = if count > 0 { (rms_sum / count as f32).sqrt() } else { 0.0 };
-                result.push(PeakSample { min, max, rms });
+                out.push(PeakSample { min, max, rms });
             }
         } else {
             // Direct sample scan for zoomed-in view
             for i in 0..target_buckets {
-                let bucket_start = start_sample + ((i as f32 * samples_per_bucket) as usize);
-                let bucket_end = (start_sample + (((i + 1) as f32 * samples_per_bucket) as usize)).min(end_sample);
+                let bucket_start = start_sample + ((i as f64 * samples_per_bucket) as usize);
+                let bucket_end = (start_sample + (((i + 1) as f64 * samples_per_bucket) as usize)).min(end_sample);
                 if bucket_start >= bucket_end {
                     continue;
                 }
@@ -229,11 +258,9 @@ impl AudioBuffer {
                     sum_sq += s * s;
                 }
                 let rms = (sum_sq / slice.len() as f32).sqrt();
-                result.push(PeakSample { min, max, rms });
+                out.push(PeakSample { min, max, rms });
             }
         }
-
-        result
     }
 
     // --- Audio Editing Operations ---
@@ -486,5 +513,24 @@ mod tests {
         assert_eq!(AudioBuffer::generate_demo_track(44100, f32::NAN).num_samples(), 0);
         assert_eq!(AudioBuffer::generate_demo_track(44100, 0.0).num_samples(), 0);
         assert_eq!(AudioBuffer::generate_demo_track(44100, -2.0).num_samples(), 0);
+    }
+
+    #[test]
+    fn revision_advances_on_mutation_and_fill_peaks_reuses_buffer() {
+        let mut buf = AudioBuffer::new(44100, vec![vec![0.25; 1024]]);
+        let r0 = buf.revision;
+        buf.apply_gain_range(0..512, 2.0);
+        assert_ne!(buf.revision, r0);
+
+        let expected = buf.get_peaks(0, 0, 1024, 32);
+        let mut reused = Vec::with_capacity(64);
+        buf.fill_peaks_into(0, 0, 1024, 32, &mut reused);
+        assert_eq!(reused.len(), expected.len());
+        assert!(reused.capacity() >= 64);
+        for (a, b) in reused.iter().zip(&expected) {
+            assert!((a.min - b.min).abs() < 1e-6);
+            assert!((a.max - b.max).abs() < 1e-6);
+            assert!((a.rms - b.rms).abs() < 1e-6);
+        }
     }
 }

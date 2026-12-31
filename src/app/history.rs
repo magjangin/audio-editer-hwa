@@ -17,6 +17,9 @@ impl AuditionApp {
     }
 
     pub(super) fn undo(&mut self) {
+        if self.is_io_busy() {
+            return;
+        }
         if let Some(snapshot) = self.undo_stack.pop() {
             if let Ok(cur) = self.controller.buffer.read() {
                 self.redo_stack.push((cur.clone(), self.markers.clone()));
@@ -27,6 +30,9 @@ impl AuditionApp {
     }
 
     pub(super) fn redo(&mut self) {
+        if self.is_io_busy() {
+            return;
+        }
         if let Some(snapshot) = self.redo_stack.pop() {
             if let Ok(cur) = self.controller.buffer.read() {
                 self.undo_stack.push((cur.clone(), self.markers.clone()));
