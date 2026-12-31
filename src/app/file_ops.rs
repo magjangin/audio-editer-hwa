@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, TryRecvError};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use super::{AuditionApp, PendingIo};
 use crate::audio::buffer::AudioBuffer;
@@ -29,7 +30,7 @@ impl AuditionApp {
                 },
                 Err(TryRecvError::Empty) => {
                     self.pending_io = Some(PendingIo::Open { path, rx });
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(Duration::from_millis(50));
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.status_message = "파일 열기 작업이 예기치 않게 중단되었습니다.".to_string();
@@ -50,7 +51,7 @@ impl AuditionApp {
                 },
                 Err(TryRecvError::Empty) => {
                     self.pending_io = Some(PendingIo::Save { path, format, rx });
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(Duration::from_millis(50));
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.status_message = "파일 저장 작업이 예기치 않게 중단되었습니다.".to_string();
